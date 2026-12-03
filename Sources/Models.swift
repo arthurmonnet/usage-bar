@@ -60,6 +60,8 @@ struct UsageWindow: Codable, Equatable {
 struct ProviderUsage: Codable, Equatable {
     let windows: [UsageWindow]
     let fetchedAt: Date
+    var plan: String? = nil
+    var resetCredits: Int? = nil
 }
 
 enum UsageState {

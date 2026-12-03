@@ -3,3 +3,6 @@ dist/
 vendor/
 release.env
 .DS_Store
+
+local-backups/
+work/

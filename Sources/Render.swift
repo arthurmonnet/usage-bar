@@ -82,6 +82,76 @@ enum Render {
         return image
     }
 
+    static func sessionResetFraction(_ window: UsageWindow?, now: Date = Date()) -> Double? {
+        guard let window, window.durationMinutes == 300,
+              let elapsed = UsagePresentation.pace(window, now: now) else { return nil }
+        return 1 - elapsed / 100
+    }
+
+    static func claudeSessionIcon(_ window: UsageWindow?, now: Date = Date()) -> NSImage {
+        let logo = ProviderIcon.image(.claude)
+        let remaining = sessionResetFraction(window, now: now)
+        let image = NSImage(size: NSSize(width: 22, height: 22), flipped: false) { _ in
+            if let remaining {
+                let track = NSBezierPath(ovalIn: NSRect(x: 1, y: 1, width: 20, height: 20))
+                track.lineWidth = 1
+                NSColor.black.withAlphaComponent(0.2).setStroke()
+                track.stroke()
+                let arc = NSBezierPath()
+                arc.lineWidth = 1
+                arc.lineCapStyle = .round
+                arc.appendArc(withCenter: NSPoint(x: 11, y: 11), radius: 10,
+                              startAngle: 90, endAngle: 90 - 360 * remaining, clockwise: true)
+                NSColor.black.setStroke()
+                arc.stroke()
+            }
+            logo.draw(in: NSRect(x: 4, y: 4, width: 14, height: 14))
+            return true
+        }
+        image.isTemplate = true
+        return image
+    }
+
+    /// One line, template-tinted by macOS for the actual menu-bar background.
+    static func statusSummary(claude: UsageState?, codex: UsageState?, now: Date = Date()) -> NSImage {
+        let text = NSMutableAttributedString()
+        for (index, entry) in [(Provider.claude, claude), (.codex, codex)].enumerated() {
+            if index > 0 { text.append(NSAttributedString(string: "    ")) }
+            let attachment = NSTextAttachment()
+            if entry.0 == .claude {
+                let session = UsagePresentation.statusWindow(entry.1?.usage, provider: .claude)
+                attachment.image = claudeSessionIcon(session, now: now)
+                attachment.bounds = NSRect(x: 0, y: -6, width: 22, height: 22)
+            } else {
+                attachment.image = ProviderIcon.image(entry.0)
+                attachment.bounds = NSRect(x: 0, y: -3, width: 16, height: 16)
+            }
+            text.append(NSAttributedString(attachment: attachment))
+            let window = UsagePresentation.statusWindow(entry.1?.usage, provider: entry.0)
+            let value = window.map { String(format: "%.0f%%", $0.usedPercent) } ?? "—"
+            let stale = entry.1?.isStale == true ? "~" : ""
+            text.append(NSAttributedString(string: " \(value)\(stale)", attributes: [
+                .font: NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .medium),
+                .foregroundColor: NSColor.black,
+            ]))
+            if entry.0 == .claude {
+                let weekly = entry.1?.usage?.windows.first { $0.durationMinutes == 10_080 }
+                let value = weekly.map { String(format: "%.0f%%", $0.usedPercent) } ?? "—"
+                text.append(NSAttributedString(string: " | \(value)\(stale)", attributes: [
+                    .font: NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .medium),
+                    .foregroundColor: NSColor.black,
+                ]))
+            }
+        }
+        let size = text.size()
+        let image = NSImage(size: NSSize(width: ceil(size.width) + 2, height: 22), flipped: false) { rect in
+            text.draw(at: NSPoint(x: 1, y: (rect.height - size.height) / 2))
+            return true
+        }
+        image.isTemplate = true
+        return image
+    }
+
     static func gaugeImage(_ percent: Double) -> NSImage {
         let image = NSImage(size: NSSize(width: 36, height: 7), flipped: false) { rect in
             drawBar(percent, in: rect)
