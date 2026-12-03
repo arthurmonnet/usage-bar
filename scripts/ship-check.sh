@@ -8,13 +8,19 @@ export SWIFT_MODULE_CACHE_PATH="${TMPDIR:-/tmp}/usage-bar-swift-cache"
 sh -n build.sh install.sh release.sh fetch-sparkle.sh scripts/generate-icon.sh bin/claude-account
 [ -d vendor/Sparkle.framework ] || ./fetch-sparkle.sh
 xcrun swiftc -typecheck -F vendor Sources/*.swift
+xcrun swiftc -O Sources/Models.swift Sources/Workspaces.swift Sources/WorkspaceUsage.swift Sources/Activity.swift Sources/Usage.swift Sources/Store.swift Tests/WorkspaceTests.swift -o "${TMPDIR:-/tmp}/usage-bar-workspace-tests"
+"${TMPDIR:-/tmp}/usage-bar-workspace-tests"
+xcrun swiftc -O Sources/Models.swift Sources/Workspaces.swift Sources/Activity.swift Tests/ActivityTests.swift -o "${TMPDIR:-/tmp}/usage-bar-activity-tests"
+"${TMPDIR:-/tmp}/usage-bar-activity-tests"
+xcrun swiftc Sources/Models.swift Sources/Presentation.swift Tests/PresentationTests.swift -o "${TMPDIR:-/tmp}/usage-bar-presentation-tests"
+"${TMPDIR:-/tmp}/usage-bar-presentation-tests"
 xcrun swiftc Sources/Models.swift Sources/Usage.swift Tests/UsageParserTests.swift \
   -o "${TMPDIR:-/tmp}/usage-bar-parser-tests"
 "${TMPDIR:-/tmp}/usage-bar-parser-tests"
 xcrun swiftc Sources/Models.swift Sources/Usage.swift Sources/Store.swift Tests/AccountStoreTests.swift \
   -o "${TMPDIR:-/tmp}/usage-bar-account-store-tests"
 "${TMPDIR:-/tmp}/usage-bar-account-store-tests"
-xcrun swiftc Sources/Models.swift Sources/Render.swift Tests/RenderTests.swift \
+xcrun swiftc Sources/Models.swift Sources/Workspaces.swift Sources/Activity.swift Sources/Presentation.swift Sources/Panel.swift Sources/Render.swift Tests/RenderTests.swift \
   -o "${TMPDIR:-/tmp}/usage-bar-render-tests"
 "${TMPDIR:-/tmp}/usage-bar-render-tests"
 xcrun swiftc Sources/Models.swift Sources/Usage.swift Sources/Store.swift Tests/LiveProviderProbe.swift \

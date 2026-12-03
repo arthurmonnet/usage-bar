@@ -131,6 +131,7 @@ enum AccountStore {
             let commandLine = ["\(home)/.local/bin/codex", "/opt/homebrew/bin/codex", "/usr/local/bin/codex"]
             let desktop = applicationRoots.flatMap { root in
                 [
+                    "\(root)/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex",
                     "\(root)/ChatGPT.app/Contents/Resources/codex",
                     "\(root)/Codex.app/Contents/Resources/codex",
                     "\(root)/Codex.app/Contents/MacOS/Codex",

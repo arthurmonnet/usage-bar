@@ -16,6 +16,8 @@ enum AccountStoreTests {
     static func main() throws {
         let codexCandidates = AccountStore.executableCandidates("codex", home: "/Users/test",
             applicationRoots: ["/Applications", "/Users/test/Applications"])
+        require(codexCandidates.contains("/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex"),
+                "Codex discovery must find the current bundled CLI without depending on the shell PATH")
         require(codexCandidates.contains("/Applications/ChatGPT.app/Contents/Resources/codex"),
                 "Codex discovery should include the ChatGPT desktop bundle")
         require(codexCandidates.contains("/Applications/Codex.app/Contents/Resources/codex"),

@@ -1,9 +1,23 @@
 import AppKit
 import ServiceManagement
+import SwiftUI
 
-final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSPopoverDelegate {
     var statusItem: NSStatusItem!
     let menu = NSMenu()
+    let popover = NSPopover()
+    let panelModel = PanelModel()
+    let workspaces = WorkspaceStore.workspaces()
+    var panelController: NSHostingController<UsagePanel>?
+    var panelResizeObserver: NSObjectProtocol?
+    private var panelResizeScheduled = false
+    private var resizingPanel = false
+    var outsideClickMonitor: Any?
+    var localClickMonitor: Any?
+    var capturedLivePanel = false
+    private let activityQueue = DispatchQueue(label: "com.usagebar.activity", qos: .utility)
+    private var activityIndex: ActivityIndex?
+    private var activityRefreshedAt: Date?
     var usage: [String: UsageState] = [:]
     var lastRefresh: Date?
     var refreshing = false
@@ -17,24 +31,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         migratePreferences()
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        statusItem.menu = menu
+        statusItem.button?.target = self
+        statusItem.button?.action = #selector(togglePanel)
+        statusItem.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
+        popover.behavior = .transient
+        popover.animates = false
+        popover.delegate = self
+        panelModel.refresh = { [weak self] in self?.refresh() }
+        panelModel.settings = { [weak self] in self?.showSettings() }
+        panelModel.quit = { NSApp.terminate(nil) }
+        panelModel.layoutChanged = { [weak self] in self?.schedulePanelResize() }
         menu.delegate = self
         if let button = statusItem.button {
             button.title = "·"
             button.imagePosition = .imageOnly
         }
-        usage = UsageCache.initialStates(AccountStore.accounts())
+        usage = UsageCache.initialStates(workspaces.flatMap(\.profiles))
         updateStatusButton()
         rebuildMenu()
         Updater.shared.start()
         refresh()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
-            self?.showFirstRunWelcomeIfNeeded()
-        }
 
         let timer = Timer(timeInterval: 300, repeats: true) { [weak self] _ in self?.refresh() }
         timer.tolerance = 30
         RunLoop.main.add(timer, forMode: .common)
+        // Advance the reset arc from the existing timestamp; no quota request or log scan.
+        let clock = Timer(timeInterval: 60, repeats: true) { [weak self] _ in self?.updateStatusButton() }
+        clock.tolerance = 5
+        RunLoop.main.add(clock, forMode: .common)
         NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
         ) { [weak self] _ in
@@ -61,49 +85,66 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // MARK: - Refresh
 
     func refresh() {
+        refreshActivity(force: true)
         guard !refreshing else {
             refreshPending = true
             return
         }
         refreshing = true
-        let profiles = AccountStore.accounts()
-        let activeClaude = AccountStore.activeClaudeAccount()
-
-        DispatchQueue.global(qos: .utility).async { [weak self] in
-            guard let self else { return }
-            var result: [String: UsageState] = [:]
-            var liveEmail: String?
-            var expiredClaude: [String] = []
-
-            for profile in profiles {
-                let (snapshot, error) = ProviderClient.fetch(profile)
-                if let snapshot {
-                    result[profile.id] = .fresh(snapshot)
-                    UsageCache.save(profile.id, snapshot)
-                    if profile.provider == .claude, profile.name == activeClaude,
-                       let token = AccountStore.claudeToken(for: profile.name) {
-                        liveEmail = UsageAPI.fetchClaudeEmail(token: token)
+        panelModel.refreshing = true
+        let profiles = workspaces.flatMap(\.profiles)
+        let group = DispatchGroup()
+        let lock = NSLock()
+        var result: [String: UsageState] = [:]
+        for profile in profiles {
+            group.enter()
+            DispatchQueue.global(qos: .utility).async { [weak self] in
+                defer { group.leave() }
+                guard let self else { return }
+                let state: UsageState = autoreleasepool {
+                    let (snapshot, error) = WorkspaceUsageClient.fetch(profile)
+                    if let snapshot {
+                        UsageCache.save(profile.id, snapshot)
+                        return .fresh(snapshot)
                     }
-                } else {
-                    result[profile.id] = self.fallback(profile.id, error)
-                    if profile.provider == .claude, error == "Token expired" {
-                        expiredClaude.append(profile.name)
-                    }
+                    return self.fallback(profile.id, error)
                 }
+                lock.lock()
+                result[profile.id] = state
+                lock.unlock()
             }
+        }
+        group.notify(queue: .main) { [weak self] in
+            guard let self else { return }
+            self.usage = result
+            self.lastRefresh = Date()
+            self.refreshing = false
+            self.updateStatusButton()
+            self.rebuildMenu()
+            self.captureLivePanelIfRequested()
+            if self.refreshPending {
+                self.refreshPending = false
+                self.refresh()
+            }
+        }
+    }
 
+    func refreshActivity(force: Bool = false) {
+        guard !panelModel.activityReading else { return }
+        if !force, let date = activityRefreshedAt, Date().timeIntervalSince(date) < 60 { return }
+        panelModel.activityReading = true
+        activityQueue.async { [weak self] in
+            guard let self else { return }
+            let snapshot = autoreleasepool {
+                if self.activityIndex == nil { self.activityIndex = ActivityIndex() }
+                return self.activityIndex!.scan()
+            }
             DispatchQueue.main.async {
-                self.usage = result
-                self.lastRefresh = Date()
-                self.refreshing = false
-                self.reconcileClaudeEmail(liveEmail, active: activeClaude)
-                self.updateStatusButton()
-                self.rebuildMenu()
-                self.heartbeatClaudeIfNeeded(expiredClaude)
-                if self.refreshPending {
-                    self.refreshPending = false
-                    self.refresh()
-                }
+                self.panelModel.activity = snapshot
+                self.panelModel.activityReading = false
+                self.activityRefreshedAt = Date()
+                self.schedulePanelResize()
+                self.captureLivePanelIfRequested()
             }
         }
     }
@@ -147,26 +188,198 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     // MARK: - Status bar
 
+    func displayedProfiles() -> [AccountProfile] {
+        workspaces.first { $0.id == WorkspaceStore.selected(defaults, in: workspaces) }?.profiles ?? []
+    }
+
     func updateStatusButton() {
         guard let button = statusItem.button else { return }
-        let profiles = AccountStore.accounts().filter { $0.provider == .claude }
-        let active = AccountStore.activeClaudeAccount()
-        let displayed = profiles.first { $0.name == active } ?? profiles.first
+        let profiles = displayedProfiles()
+        let claude = profiles.first { $0.provider == .claude }.flatMap { usage[$0.id] }
+        let codex = profiles.first { $0.provider == .codex }.flatMap { usage[$0.id] }
         button.title = ""
         button.imagePosition = .imageOnly
-        if let displayed {
-            let state = usage[displayed.id]
-            button.image = Render.statusText(usage: state?.usage, stale: state?.isStale ?? false)
-            if let snapshot = state?.usage {
-                let values = snapshot.windows.map { String(format: "%@ %.0f%%", $0.label, $0.usedPercent) }
-                    .joined(separator: ", ")
-                button.toolTip = "Claude Code — \(displayed.name) — \(values)"
-            } else {
-                button.toolTip = "Claude Code — \(displayed.name) — no usage yet"
+        button.image = Render.statusSummary(claude: claude, codex: codex)
+        button.setAccessibilityLabel("Claude five-hour and weekly usage, then Codex weekly usage")
+        button.toolTip = profiles.map { profile in
+            let state = usage[profile.id]
+            let value = UsagePresentation.statusWindow(state?.usage, provider: profile.provider)
+                .map { String(format: "%.0f%% used", $0.usedPercent) } ?? "Unavailable"
+            let weekly = state?.usage?.windows.first { $0.durationMinutes == 10_080 }
+                .map { String(format: "%.0f%% used", $0.usedPercent) } ?? "Unavailable"
+            let reset = state?.usage?.windows.first { $0.durationMinutes == 300 }
+                .map { UsagePresentation.reset($0) } ?? "Reset time unavailable"
+            return (profile.provider == .claude ? "Claude · 5h: \(value) · \(reset) · week: \(weekly)" : "Codex · week: \(value)")
+                + (state?.isStale == true ? " (cached)" : "")
+        }.joined(separator: "\n")
+        button.setAccessibilityValue(button.toolTip)
+        panelModel.workspaces = workspaces
+        panelModel.menuWorkspaceID = WorkspaceStore.selected(defaults, in: workspaces)
+        panelModel.entries = workspaces.flatMap(\.profiles).map { PanelEntry(profile: $0, state: usage[$0.id]) }
+        panelModel.refreshing = refreshing
+        panelModel.lastRefresh = lastRefresh
+        schedulePanelResize()
+    }
+
+    @objc func togglePanel() {
+        refreshActivity()
+        guard let button = statusItem.button else { return }
+        if NSApp.currentEvent?.type == .rightMouseUp { showSettings(); return }
+        if popover.isShown { popover.performClose(nil); return }
+        // Measure the populated view before AppKit chooses the popover's placement.
+        // A controller created at launch measures the empty model and grows upward later.
+        let controller = NSHostingController(rootView: UsagePanel(model: panelModel))
+        controller.sizingOptions = []
+        controller.view.appearance = NSAppearance(named: .darkAqua)
+        popover.appearance = NSAppearance(named: .darkAqua)
+        panelController = controller
+        popover.contentViewController = controller
+        sizePanel()
+        popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        anchorPanel()
+        if lastRefresh == nil || Date().timeIntervalSince(lastRefresh!) >= 30 { refresh() }
+    }
+
+    private func schedulePanelResize() {
+        guard popover.isShown, !panelResizeScheduled else { return }
+        panelResizeScheduled = true
+        // Measure after SwiftUI has received all changes from this event.
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.panelResizeScheduled = false
+            if self.popover.isShown { self.sizePanel() }
+        }
+    }
+
+    private func sizePanel() {
+        guard let controller = panelController else { return }
+        let ideal = controller.sizeThatFits(in: NSSize(width: 360, height: PanelTopLayout.measuringHeight))
+        let size = NSSize(width: 360, height: ceil(ideal.height))
+        if !popover.isShown {
+            controller.view.setFrameSize(size)
+            popover.contentSize = size
+            return
+        }
+        guard popover.contentSize != size else { return }
+        // NSPopover owns the hosted view's frame once shown. Resize only the
+        // popover and keep its top edge anchored within the same layout pass.
+        resizingPanel = true
+        defer { resizingPanel = false }
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0
+            context.allowsImplicitAnimation = false
+            popover.contentSize = size
+            anchorPanel()
+            controller.view.layoutSubtreeIfNeeded()
+        }
+    }
+
+    func anchorPanel() {
+        guard popover.isShown, let window = panelController?.view.window,
+              let button = statusItem.button, let statusWindow = button.window,
+              let screen = statusWindow.screen else { return }
+        let anchor = statusWindow.convertToScreen(button.convert(button.bounds, to: nil))
+        let frame = PanelPlacement.belowMenuBar(window.frame, anchor: anchor, visible: screen.visibleFrame)
+        if window.frame.origin != frame.origin { window.setFrameOrigin(frame.origin) }
+    }
+
+    func popoverDidShow(_ notification: Notification) {
+        if let observer = panelResizeObserver { NotificationCenter.default.removeObserver(observer) }
+        guard let window = panelController?.view.window else { return }
+        panelResizeObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.didResizeNotification, object: window, queue: .main
+        ) { [weak self] _ in
+            guard let self, !self.resizingPanel else { return }
+            self.anchorPanel()
+        }
+        DispatchQueue.main.async { [weak self] in self?.anchorPanel() }
+        watchOutsideClicks()
+    }
+
+    func watchOutsideClicks() {
+        stopWatchingOutsideClicks()
+        let clicks: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
+        // Mouse events in other apps never reach the accessory app's local event loop.
+        outsideClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: clicks) { [weak self] _ in
+            self?.popover.performClose(nil)
+        }
+        localClickMonitor = NSEvent.addLocalMonitorForEvents(matching: clicks) { [weak self] event in
+            guard let self, self.popover.isShown else { return event }
+            // Preserve panel controls and let the status button handle its own toggle.
+            if event.window !== self.panelController?.view.window,
+               event.window !== self.statusItem.button?.window {
+                self.popover.performClose(nil)
             }
-        } else {
-            button.image = Render.emptyStatusIcon()
-            button.toolTip = "Usage Bar — click here, then Add account…"
+            return event
+        }
+    }
+
+    func stopWatchingOutsideClicks() {
+        if let monitor = outsideClickMonitor { NSEvent.removeMonitor(monitor) }
+        if let monitor = localClickMonitor { NSEvent.removeMonitor(monitor) }
+        outsideClickMonitor = nil
+        localClickMonitor = nil
+    }
+
+    func popoverWillClose(_ notification: Notification) {
+        stopWatchingOutsideClicks()
+        if let observer = panelResizeObserver {
+            NotificationCenter.default.removeObserver(observer)
+            panelResizeObserver = nil
+        }
+    }
+
+    func showSettings() {
+        popover.performClose(nil)
+        rebuildMenu()
+        guard let button = statusItem.button else { return }
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: 0), in: button)
+    }
+
+    /// Capture the real views with real usage, in an offscreen window without taking focus.
+    func captureLivePanelIfRequested() {
+        guard !capturedLivePanel, !panelModel.activityReading, panelModel.activity != nil, !refreshing,
+              let flag = CommandLine.arguments.firstIndex(of: "--capture-live"),
+              CommandLine.arguments.indices.contains(flag + 1) else { return }
+        capturedLivePanel = true
+        let folder = URL(fileURLWithPath: CommandLine.arguments[flag + 1])
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [self] in
+            func capture(_ view: UsagePanel, appearance: NSAppearance.Name, name: String) {
+                let host = NSHostingView(rootView: view)
+                host.appearance = NSAppearance(named: appearance)
+                host.frame = NSRect(x: 0, y: 0, width: 360, height: host.fittingSize.height)
+                let window = NSWindow(contentRect: host.bounds, styleMask: [.borderless], backing: .buffered, defer: false)
+                window.contentView = host
+                window.appearance = host.appearance
+                host.layoutSubtreeIfNeeded()
+                if let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds) {
+                    host.cacheDisplay(in: host.bounds, to: bitmap)
+                    try? bitmap.representation(using: .png, properties: [:])?
+                        .write(to: folder.appendingPathComponent(name + ".png"))
+                }
+                window.contentView = nil
+            }
+
+            let selectedPeriod = panelModel.selectedPeriod
+            for period in ActivityPeriod.allCases {
+                panelModel.selectedPeriod = period
+                for (mode, appearance) in [("dark", NSAppearance.Name.darkAqua), ("light", .aqua)] {
+                    capture(UsagePanel(model: panelModel), appearance: appearance,
+                            name: "usage-bar-live-\(mode)\(period == .day ? "" : "-" + period.rawValue)")
+                }
+                capture(UsagePanel(model: panelModel, activityExpanded: true), appearance: .darkAqua,
+                        name: "usage-bar-history-\(period.rawValue)")
+            }
+            panelModel.selectedPeriod = .week
+            capture(UsagePanel(model: panelModel, activityExpanded: true, periodOffset: 1, metric: .cost),
+                    appearance: .darkAqua, name: "usage-bar-history-previous-week-cost")
+            panelModel.selectedPeriod = selectedPeriod
+            if let image = statusItem.button?.image, let tiff = image.tiffRepresentation,
+               let bitmap = NSBitmapImageRep(data: tiff) {
+                try? bitmap.representation(using: .png, properties: [:])?
+                    .write(to: folder.appendingPathComponent("usage-bar-status.png"))
+            }
         }
     }
 
@@ -222,9 +435,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
         menu.removeAllItems()
-        let profiles = AccountStore.accounts()
-        let activeClaude = AccountStore.activeClaudeAccount()
-
         if let email = unknownClaudeEmail {
             let detected = NSMenuItem(title: "Save new Claude login — \(email)…",
                                       action: #selector(addClaudeAccount), keyEquivalent: "")
@@ -233,25 +443,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             menu.addItem(.separator())
         }
 
-        for (providerIndex, provider) in Provider.allCases.enumerated() {
-            if providerIndex > 0 { menu.addItem(.separator()) }
-            let heading = NSMenuItem(title: provider.title, action: nil, keyEquivalent: "")
-            heading.isEnabled = false
-            menu.addItem(heading)
-            let providerProfiles = profiles.filter { $0.provider == provider }
-            if providerProfiles.isEmpty {
-                let empty = NSMenuItem(title: "No accounts added", action: nil, keyEquivalent: "")
-                empty.isEnabled = false
-                empty.indentationLevel = 1
-                menu.addItem(empty)
-            }
-            for profile in providerProfiles {
-                menu.addItem(accountItem(profile, activeClaude: activeClaude))
-            }
+        let workspaceMenu = NSMenuItem(title: "Show in menu bar", action: nil, keyEquivalent: "")
+        let choices = NSMenu()
+        for workspace in workspaces {
+            let item = NSMenuItem(title: workspace.name, action: #selector(selectMenuWorkspace(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = workspace.id
+            item.state = workspace.id == WorkspaceStore.selected(defaults, in: workspaces) ? .on : .off
+            choices.addItem(item)
         }
-
+        workspaceMenu.submenu = choices
+        menu.addItem(workspaceMenu)
         menu.addItem(.separator())
-        menu.addItem(addAccountItem())
+        let connections = NSMenuItem(title: "Connections from T3 Code", action: nil, keyEquivalent: "")
+        connections.isEnabled = false
+        menu.addItem(connections)
         let refreshItem = NSMenuItem(title: refreshing ? "Refreshing…" : "Refresh all",
                                      action: #selector(refreshNow), keyEquivalent: "r")
         refreshItem.target = self
@@ -259,19 +465,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if let lastRefresh { refreshItem.toolTip = "Updated \(Render.shortTime(lastRefresh))" }
         menu.addItem(refreshItem)
 
-        let manage = manageAccountsItem(profiles, activeClaude: activeClaude)
-        if !(manage.submenu?.items.isEmpty ?? true) { menu.addItem(manage) }
-
         let launch = NSMenuItem(title: "Launch at login", action: #selector(toggleLaunchAtLogin), keyEquivalent: "")
         launch.target = self
         launch.state = SMAppService.mainApp.status == .enabled ? .on : .off
         menu.addItem(launch)
-        let updates = NSMenuItem(title: "Check for Updates…",
-                                 action: #selector(checkForUpdates), keyEquivalent: "")
+        let updates = NSMenuItem(title: "Check for updates…", action: #selector(checkForUpdates), keyEquivalent: "")
         updates.target = self
         menu.addItem(updates)
         menu.addItem(.separator())
         menu.addItem(NSMenuItem(title: "Quit Usage Bar", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
+    }
+
+    @objc private func selectMenuWorkspace(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String,
+              workspaces.contains(where: { $0.id == id }) else { return }
+        defaults.set(id, forKey: WorkspaceStore.selectionKey)
+        updateStatusButton()
+        rebuildMenu()
     }
 
     func accountItem(_ profile: AccountProfile, activeClaude: String?) -> NSMenuItem {

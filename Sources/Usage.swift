@@ -141,7 +141,7 @@ enum UsageAPI {
         }
 
         var seen = Set<Int>()
-        let windows = candidates.compactMap { value -> UsageWindow? in
+        var windows = candidates.compactMap { value -> UsageWindow? in
             guard let duration = (value["windowDurationMins"] as? NSNumber)?.intValue,
                   let percent = (value["usedPercent"] as? NSNumber)?.doubleValue,
                   seen.insert(duration).inserted else { return nil }
@@ -149,6 +149,14 @@ enum UsageAPI {
             return UsageWindow(label: labels.0, shortLabel: labels.1, usedPercent: percent,
                                resetsAt: parseDate(value["resetsAt"]), durationMinutes: duration)
         }.sorted { ($0.durationMinutes ?? 0) < ($1.durationMinutes ?? 0) }
+        let bucket = (result["rateLimitsByLimitId"] as? [String: [String: Any]])?["codex"]
+            ?? result["rateLimits"] as? [String: Any]
+        if let individual = bucket?["individualLimit"] as? [String: Any],
+           let remaining = (individual["remainingPercent"] as? NSNumber)?.doubleValue, remaining.isFinite {
+            windows.append(UsageWindow(label: "Monthly credit limit", shortLabel: "Credits",
+                usedPercent: max(0, min(100, 100 - remaining)),
+                resetsAt: parseDate(individual["resetsAt"]), durationMinutes: nil))
+        }
         return windows.isEmpty ? nil : ProviderUsage(windows: windows, fetchedAt: Date())
     }
 
