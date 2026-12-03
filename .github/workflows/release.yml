@@ -16,7 +16,7 @@ permissions:
 
 jobs:
   release:
-    runs-on: macos-15-intel  # arm64 macOS runners were unavailable (queue timeout)
+    runs-on: macos-latest
     timeout-minutes: 45
     env:
       RELEASE_REPO: ${{ github.repository }}

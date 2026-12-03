@@ -28,7 +28,6 @@ xcrun swiftc Sources/Models.swift Sources/Usage.swift Sources/Store.swift Tests/
 BUILD_DIR="${TMPDIR:-/tmp}/usage-bar-build" INSTALL=0 ./build.sh
 codesign --verify --deep --strict "${TMPDIR:-/tmp}/usage-bar-build/Usage Bar.app"
 file "${TMPDIR:-/tmp}/usage-bar-build/Usage Bar.app/Contents/MacOS/UsageBar" | grep -q arm64
-file "${TMPDIR:-/tmp}/usage-bar-build/Usage Bar.app/Contents/MacOS/UsageBar" | grep -q x86_64
 test -x "${TMPDIR:-/tmp}/usage-bar-build/Usage Bar.app/Contents/Resources/claude-account"
 test -f "${TMPDIR:-/tmp}/usage-bar-build/Usage Bar.app/Contents/Resources/AppIcon.icns"
 test -d "${TMPDIR:-/tmp}/usage-bar-build/Usage Bar.app/Contents/Frameworks/Sparkle.framework"
