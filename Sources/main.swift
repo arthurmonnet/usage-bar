@@ -49,7 +49,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSPopo
         usage = UsageCache.initialStates(workspaces.flatMap(\.profiles))
         updateStatusButton()
         rebuildMenu()
-        // This personal build must not be replaced by upstream automatic updates.
+        Updater.shared.start()
         refresh()
 
         let timer = Timer(timeInterval: 300, repeats: true) { [weak self] _ in self?.refresh() }
@@ -469,9 +469,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSPopo
         launch.target = self
         launch.state = SMAppService.mainApp.status == .enabled ? .on : .off
         menu.addItem(launch)
-        let build = NSMenuItem(title: "Personal build · automatic updates off", action: nil, keyEquivalent: "")
-        build.isEnabled = false
-        menu.addItem(build)
+        let updates = NSMenuItem(title: "Check for updates…", action: #selector(checkForUpdates), keyEquivalent: "")
+        updates.target = self
+        menu.addItem(updates)
         menu.addItem(.separator())
         menu.addItem(NSMenuItem(title: "Quit Usage Bar", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
     }

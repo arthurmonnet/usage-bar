@@ -19,6 +19,9 @@ while [ "$#" -gt 0 ]; do
   shift
 done
 
+if [ -n "${SET_BUILD:-}" ]; then
+  /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $SET_BUILD" Info.plist
+fi
 if [ -n "$SET_VERSION" ]; then
   CURRENT_BUILD="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' Info.plist)"
   /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $SET_VERSION" Info.plist
@@ -30,7 +33,7 @@ VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Info.p
 DMG_VERSIONED="Usage-Bar-$VERSION.dmg"
 DMG_STABLE="Usage-Bar.dmg"
 APPCAST="appcast.xml"
-DOWNLOAD_PREFIX="https://github.com/johnkueh/usage-bar/releases/latest/download/"
+DOWNLOAD_PREFIX="https://github.com/${RELEASE_REPO:-arthurmonnet/usage-bar}/releases/latest/download/"
 RELEASE_BUILD="${TMPDIR:-/tmp}/usage-bar-release-build"
 APP_PATH="$RELEASE_BUILD/$APP"
 
@@ -41,7 +44,7 @@ else
   : "${ASC_KEY_ID:?Set ASC_KEY_ID in release.env}"
   : "${ASC_ISSUER_ID:?Set ASC_ISSUER_ID in release.env}"
   : "${ASC_KEY_FILEPATH:?Set ASC_KEY_FILEPATH in release.env}"
-  IDENTITY="$(security find-identity -v -p codesigning | awk -F'"' '/Developer ID Application/ {print $2; exit}')"
+  IDENTITY="${SIGN_IDENTITY:-$(security find-identity -v -p codesigning | awk -F'"' '/Developer ID Application/ {print $2; exit}')}"
 fi
 [ -n "$IDENTITY" ] || { echo "No matching code-signing identity found" >&2; exit 1; }
 

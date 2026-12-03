@@ -9,7 +9,7 @@
 	<key>CFBundleIconFile</key>
 	<string>AppIcon</string>
 	<key>CFBundleIdentifier</key>
-	<string>com.johnkueh.claude-usage-bar</string>
+	<string>com.arthurmonnet.usage-bar</string>
 	<key>CFBundleName</key>
 	<string>Usage Bar</string>
 	<key>CFBundlePackageType</key>
@@ -27,11 +27,11 @@
 	<key>NSHumanReadableCopyright</key>
 	<string>John Kueh</string>
 	<key>SUEnableAutomaticChecks</key>
-	<false/>
+	<true/>
 	<key>SUFeedURL</key>
-	<string>https://github.com/johnkueh/usage-bar/releases/latest/download/appcast.xml</string>
+	<string>https://github.com/arthurmonnet/usage-bar/releases/latest/download/appcast.xml</string>
 	<key>SUPublicEDKey</key>
-	<string>hfHXGRGheU/qNraHb2QHUPe+pdAMmQdC8iU298KyDgo=</string>
+	<string>Kl6sErBIle+it2yJJtiQ4etdytkknUTVyIvt1hd8Uec=</string>
 	<key>SUScheduledCheckInterval</key>
 	<integer>86400</integer>
 	<key>UsageBarPersonalBuild</key>
