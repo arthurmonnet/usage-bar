@@ -189,7 +189,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSPopo
     // MARK: - Status bar
 
     func displayedProfiles() -> [AccountProfile] {
-        workspaces.first { $0.id == WorkspaceStore.selected(defaults) }?.profiles ?? []
+        workspaces.first { $0.id == WorkspaceStore.selected(defaults, in: workspaces) }?.profiles ?? []
     }
 
     func updateStatusButton() {
@@ -214,7 +214,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSPopo
         }.joined(separator: "\n")
         button.setAccessibilityValue(button.toolTip)
         panelModel.workspaces = workspaces
-        panelModel.menuWorkspaceID = WorkspaceStore.selected(defaults)
+        panelModel.menuWorkspaceID = WorkspaceStore.selected(defaults, in: workspaces)
         panelModel.entries = workspaces.flatMap(\.profiles).map { PanelEntry(profile: $0, state: usage[$0.id]) }
         panelModel.refreshing = refreshing
         panelModel.lastRefresh = lastRefresh
@@ -449,7 +449,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSPopo
             let item = NSMenuItem(title: workspace.name, action: #selector(selectMenuWorkspace(_:)), keyEquivalent: "")
             item.target = self
             item.representedObject = workspace.id
-            item.state = workspace.id == WorkspaceStore.selected(defaults) ? .on : .off
+            item.state = workspace.id == WorkspaceStore.selected(defaults, in: workspaces) ? .on : .off
             choices.addItem(item)
         }
         workspaceMenu.submenu = choices

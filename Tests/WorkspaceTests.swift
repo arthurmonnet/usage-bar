@@ -8,28 +8,62 @@ import Foundation
     static func main() throws {
         let temp = FileManager.default.temporaryDirectory.appendingPathComponent("usage-workspace-test-\(UUID())")
         defer { try? FileManager.default.removeItem(at: temp) }
+        let fm = FileManager.default
+        func make(_ path: String, marker: String) throws {
+            let dir = temp.appendingPathComponent(path)
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+            fm.createFile(atPath: dir.appendingPathComponent(marker).path, contents: Data("{}".utf8))
+        }
+        // Fresh Mac with only the standard homes: one Default workspace, ready to use.
+        try make(".claude", marker: "settings.json")
+        try make(".codex", marker: "auth.json")
+        try make(".codexbar", marker: "auth.json")
+        try fm.createDirectory(at: temp.appendingPathComponent(".claude-empty"), withIntermediateDirectories: true)
+        var workspaces = WorkspaceStore.workspaces(home: temp)
+        require(workspaces.count == 1 && workspaces[0].name == "Default" && workspaces[0].profiles.count == 2,
+                "Standard homes form one Default workspace; unrelated or empty folders are ignored")
+        require(workspaces[0].profiles.allSatisfy(\.usesCurrentHome), "Standard homes use the default keychain namespace")
+
+        // Extra homes are grouped by suffix, and T3 display names win over suffixes.
+        try make(".claude-work", marker: "projects")
+        try make(".codex-work", marker: "sessions")
+        let custom = temp.appendingPathComponent("custom-side")
+        try make("custom-side", marker: "projects")
         let settings = temp.appendingPathComponent(".t3/userdata")
-        try FileManager.default.createDirectory(at: settings, withIntermediateDirectories: true)
-        let custom = temp.appendingPathComponent("custom-personal").path
+        try fm.createDirectory(at: settings, withIntermediateDirectories: true)
         try JSONSerialization.data(withJSONObject: ["providerInstances": [
-            "claude_personal": ["config": ["homePath": custom]]
+            "claude_side": ["driver": "claudeAgent", "displayName": "Claude Side Project", "config": ["homePath": custom.path]],
+            "cursor": ["driver": "cursor"]
         ]]).write(to: settings.appendingPathComponent("settings.json"))
-        let workspaces = WorkspaceStore.workspaces(home: temp)
-        require(workspaces.count == 2 && workspaces.flatMap(\.profiles).count == 4, "Discover both workspace pairs")
-        require(workspaces[1].profiles[0].homePath == custom, "Use T3's explicit per-account configuration")
-        require(workspaces[0].profiles[0].usesCurrentHome, "Default Claude must use the original keychain namespace")
-        require(!workspaces[1].profiles[0].usesCurrentHome, "Personal Claude needs an isolated CLI environment")
+        workspaces = WorkspaceStore.workspaces(home: temp)
+        require(workspaces.map(\.name) == ["Default", "Side Project", "Work"], "Group homes by label, Default first")
+        let side = workspaces[1].profiles[0]
+        require(side.homePath == custom.standardizedFileURL.path && !side.usesCurrentHome, "Use T3's explicit home folder")
+        let customEnvironment = WorkspaceUsageClient.environment(side)
         let defaultEnvironment = WorkspaceUsageClient.environment(workspaces[0].profiles[0])
-        let personalEnvironment = WorkspaceUsageClient.environment(workspaces[1].profiles[0])
         require(defaultEnvironment["CLAUDE_CONFIG_DIR"] == nil, "Do not hash the default Claude directory into a different credential service")
-        require(personalEnvironment["CLAUDE_CONFIG_DIR"] == custom, "Pass the personal configuration to Claude")
+        require(customEnvironment["CLAUDE_CONFIG_DIR"] == custom.standardizedFileURL.path, "Pass the custom configuration to Claude")
+
+        // A saved file wins over detection, stores no secrets and is private.
+        try WorkspaceStore.save(WorkspaceConfig(workspaces: [
+            .init(id: "obvious", name: "Obvious", accounts: [.init(provider: .claude, home: "~/.claude"), .init(provider: .codex, home: "~/.codex-work")]),
+            .init(id: "personal", name: "Personal", accounts: [.init(provider: .claude, home: "~/custom-side"), .init(provider: .codex, home: "~/.codex"), .init(provider: .codex, home: "~/.codex-work")])
+        ]), home: temp)
+        workspaces = WorkspaceStore.workspaces(home: temp)
+        require(workspaces.map(\.id) == ["obvious", "personal"], "Saved layout replaces detection")
+        require(workspaces[1].profiles.map(\.provider) == [.claude, .codex] && workspaces[1].profiles[1].homePath == temp.appendingPathComponent(".codex").standardizedFileURL.path,
+                "At most one account per provider in a workspace")
+        require(workspaces[0].profiles[1].homePath == temp.appendingPathComponent(".codex-work").standardizedFileURL.path, "Expand ~ against home")
+        let mode = (try fm.attributesOfItem(atPath: WorkspaceStore.configURL(home: temp).path)[.posixPermissions] as? NSNumber)?.intValue
+        require(mode == 0o600, "Config file is readable by the user only")
+
         let defaults = UserDefaults(suiteName: "usage-workspace-test-\(UUID())")!
         defer { defaults.removeObject(forKey: WorkspaceStore.selectionKey) }
-        require(WorkspaceStore.selected(defaults) == "obvious", "Default status context is Obvious")
+        require(WorkspaceStore.selected(defaults, in: workspaces) == "obvious", "Default status context is the first workspace")
         defaults.set("personal", forKey: WorkspaceStore.selectionKey)
-        require(WorkspaceStore.selected(defaults) == "personal", "Persist the selected status context independently")
+        require(WorkspaceStore.selected(defaults, in: workspaces) == "personal", "Persist the selected status context independently")
         defaults.set("deleted", forKey: WorkspaceStore.selectionKey)
-        require(WorkspaceStore.selected(defaults) == "obvious", "Recover invalid display selections")
+        require(WorkspaceStore.selected(defaults, in: workspaces) == "obvious", "Recover invalid display selections")
 
         let usage = WorkspaceUsageClient.parseClaude([
             "rate_limits_available": true,
