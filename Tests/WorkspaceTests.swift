@@ -24,21 +24,27 @@ import Foundation
                 "Standard homes form one Default workspace; unrelated or empty folders are ignored")
         require(workspaces[0].profiles.allSatisfy(\.usesCurrentHome), "Standard homes use the default keychain namespace")
 
-        // Extra homes are grouped by suffix, and T3 display names win over suffixes.
+        // Antigravity is found by its CLI folder and joins the Default group.
+        try fm.createDirectory(at: temp.appendingPathComponent(".gemini/antigravity-cli"), withIntermediateDirectories: true)
+        let withAntigravity = WorkspaceStore.workspaces(home: temp)
+        require(withAntigravity.count == 1 && withAntigravity[0].profiles.map(\.provider) == [.antigravity, .claude, .codex]
+                && withAntigravity[0].profiles[0].usesCurrentHome, "Detect Antigravity's single sign-in")
+        try fm.removeItem(at: temp.appendingPathComponent(".gemini"))
+
+        // Extra homes are grouped by suffix. Settings of other apps are never read.
         try make(".claude-work", marker: "projects")
         try make(".codex-work", marker: "sessions")
-        let custom = temp.appendingPathComponent("custom-side")
+        let custom = temp.appendingPathComponent(".claude-work")
         try make("custom-side", marker: "projects")
         let settings = temp.appendingPathComponent(".t3/userdata")
         try fm.createDirectory(at: settings, withIntermediateDirectories: true)
         try JSONSerialization.data(withJSONObject: ["providerInstances": [
-            "claude_side": ["driver": "claudeAgent", "displayName": "Claude Side Project", "config": ["homePath": custom.path]],
-            "cursor": ["driver": "cursor"]
+            "claude_side": ["driver": "claudeAgent", "displayName": "Claude Side Project", "config": ["homePath": temp.appendingPathComponent("custom-side").path]]
         ]]).write(to: settings.appendingPathComponent("settings.json"))
         workspaces = WorkspaceStore.workspaces(home: temp)
-        require(workspaces.map(\.name) == ["Default", "Side Project", "Work"], "Group homes by label, Default first")
-        let side = workspaces[1].profiles[0]
-        require(side.homePath == custom.standardizedFileURL.path && !side.usesCurrentHome, "Use T3's explicit home folder")
+        require(workspaces.map(\.name) == ["Default", "Work"], "Group homes by suffix, Default first; ignore other apps' settings")
+        let side = workspaces[1].profiles.first { $0.provider == .claude }!
+        require(side.homePath == custom.standardizedFileURL.path && !side.usesCurrentHome, "A suffixed home has its own configuration")
         let customEnvironment = WorkspaceUsageClient.environment(side)
         let defaultEnvironment = WorkspaceUsageClient.environment(workspaces[0].profiles[0])
         require(defaultEnvironment["CLAUDE_CONFIG_DIR"] == nil, "Do not hash the default Claude directory into a different credential service")
@@ -51,8 +57,34 @@ import Foundation
         ]), home: temp)
         workspaces = WorkspaceStore.workspaces(home: temp)
         require(workspaces.map(\.id) == ["obvious", "personal"], "Saved layout replaces detection")
-        require(workspaces[1].profiles.map(\.provider) == [.claude, .codex] && workspaces[1].profiles[1].homePath == temp.appendingPathComponent(".codex").standardizedFileURL.path,
-                "At most one account per provider in a workspace")
+        require(workspaces[1].profiles.map(\.provider) == [.claude, .codex, .codex]
+                && workspaces[1].profiles.map(\.id) == ["workspace:personal:claude", "workspace:personal:codex", "workspace:personal:codex:2"],
+                "A group can hold several accounts of one provider; the first keeps its version 1 id")
+        require(workspaces[1].profiles.allSatisfy { $0.name == "Personal" }, "Unlabeled accounts take the group name")
+
+        // Version 1 files: no labels, and activity without an owner went to the "personal" group.
+        try JSONSerialization.data(withJSONObject: ["version": 1, "workspaces": [
+            ["id": "obvious", "name": "Obvious", "accounts": [["provider": "claude", "home": "~/.claude"]]],
+            ["id": "personal", "name": "Personal", "accounts": [["provider": "codex", "home": "~/.codex"]]],
+        ]]).write(to: WorkspaceStore.configURL(home: temp))
+        let upgraded = WorkspaceStore.load(home: temp)!
+        require(upgraded.version == 2 && upgraded.activityFallback == "personal", "Upgrade version 1 and keep its activity fallback")
+        require(WorkspaceStore.resolve(upgraded, home: temp).map(\.isActivityFallback) == [false, true], "Mark the fallback group")
+
+        // Labels name accounts independently of their group.
+        var labeled = upgraded
+        labeled.workspaces[1].accounts.append(.init(provider: .claude, home: "~/.claude-work", label: "Side projects"))
+        labeled.workspaces[1].accounts[0].label = "  "
+        let labeledProfiles = WorkspaceStore.resolve(labeled, home: temp)[1].profiles
+        require(labeledProfiles.map(\.name) == ["Personal", "Side projects"], "Use the account label, or the group name when blank")
+        var duplicate = labeled
+        duplicate.workspaces[1].accounts.append(.init(provider: .claude, home: "~/.claude-work/", label: "Again"))
+        require(WorkspaceStore.resolve(duplicate, home: temp)[1].profiles.count == 2, "The same folder is listed once per group")
+        try WorkspaceStore.save(WorkspaceConfig(workspaces: [
+            .init(id: "obvious", name: "Obvious", accounts: [.init(provider: .claude, home: "~/.claude"), .init(provider: .codex, home: "~/.codex-work")]),
+            .init(id: "personal", name: "Personal", accounts: [.init(provider: .claude, home: "~/custom-side"), .init(provider: .codex, home: "~/.codex"), .init(provider: .codex, home: "~/.codex-work")])
+        ]), home: temp)
+        workspaces = WorkspaceStore.workspaces(home: temp)
         require(workspaces[0].profiles[1].homePath == temp.appendingPathComponent(".codex-work").standardizedFileURL.path, "Expand ~ against home")
         let mode = (try fm.attributesOfItem(atPath: WorkspaceStore.configURL(home: temp).path)[.posixPermissions] as? NSNumber)?.intValue
         require(mode == 0o600, "Config file is readable by the user only")
@@ -70,6 +102,23 @@ import Foundation
             "rate_limits": ["five_hour": ["utilization": 12], "seven_day": ["utilization": 20]]
         ], plan: "Claude Max")
         require(usage?.windows.count == 2 && usage?.plan == "Claude Max", "Parse account-scoped Claude quotas")
+        let antigravity = WorkspaceUsageClient.parseAntigravity(["command": ["name": "usage", "data": [
+            "groups": [
+                ["name": "Gemini Models", "buckets": [
+                    ["window": "weekly", "remaining_fraction": 0.75, "reset_time": "2026-12-16T16:17:21Z"],
+                    ["window": "5h", "remaining_fraction": 1.0, "reset_time": "1970-01-01T00:00:00Z"]
+                ]],
+                ["name": "Claude and GPT models", "buckets": [
+                    ["window": "weekly", "remaining_fraction": 0.25],
+                    ["window": "5h", "remaining_fraction": -1.0]
+                ]]
+            ]
+        ]]])
+        require(antigravity?.windows.map(\.shortLabel) == ["Gemini · 5h", "Gemini · Week", "Claude/GPT · Week"],
+                "Keep separate Antigravity quota groups and skip invalid percentages")
+        require(antigravity?.windows.map(\.usedPercent) == [0, 25, 75], "Show used percentages consistently")
+        require(antigravity?.windows.first?.resetsAt == nil && antigravity?.windows[1].resetsAt != nil,
+                "An unset Antigravity reset is not a due reset")
         let codex = UsageAPI.parseCodexRateLimits(["result": ["rateLimits": [
             "secondary": ["usedPercent": 25, "windowDurationMins": 10080],
             "individualLimit": ["remainingPercent": 82, "resetsAt": 2000000000]
@@ -149,24 +198,43 @@ import Foundation
             lines.append(10)
         }
         try lines.write(to: archive.appendingPathComponent("session.jsonl"))
-        let cacheURL = temp.appendingPathComponent("index.json")
+        let cacheURL = temp.appendingPathComponent("index.bin")
         let index = ActivityIndex(cacheURL: cacheURL, workspaces: workspaces)
         let read = index.scan(now: now.addingTimeInterval(1)).window(.day)
         require(read.total(accountID: personalID).tokens == 320, "Attribute archived Codex logs using owner identity")
+        // A file entry of the version 1 JSON index, as written for this transcript.
+        let archived = (FileManager.default.enumerator(at: archive, includingPropertiesForKeys: nil)?.allObjects as! [URL])
+            .first { $0.pathExtension == "jsonl" }!
+        func legacyEntry(keepOwner: Bool, ownerChecked: Bool?) throws -> [String: Any] {
+            let data = try Data(contentsOf: archived)
+            var state = ActivityParserState(), records: [ActivityRecord] = []
+            for line in data.split(separator: 10) {
+                records += ActivityParser.parse(Data(line), provider: .codex, state: &state, fallbackID: "legacy")
+            }
+            if !keepOwner { state.ownerAccountID = nil }
+            let attributes = try FileManager.default.attributesOfItem(atPath: archived.path)
+            var entry: [String: Any] = [
+                "inode": (attributes[.systemFileNumber] as! NSNumber).uint64Value, "offset": data.count, "size": data.count,
+                "modified": (attributes[.modificationDate] as! Date).timeIntervalSince1970, "indexedSince": 0,
+                "guardBytes": data.suffix(64).base64EncodedString(), "modelMetadataVersion": 1,
+                "state": try JSONSerialization.jsonObject(with: JSONEncoder().encode(state)),
+                "records": try JSONSerialization.jsonObject(with: JSONEncoder().encode(records))]
+            if let ownerChecked { entry["ownerChecked"] = ownerChecked }
+            return entry
+        }
+        func migrate(_ files: [String: [String: Any]], to name: String) throws -> URL {
+            let legacyURL = temp.appendingPathComponent(name + ".json")
+            try JSONSerialization.data(withJSONObject: ["version": 1, "files": files]).write(to: legacyURL)
+            _ = ActivityIndex(cacheURL: temp.appendingPathComponent(name + ".bin"), legacyURL: legacyURL, workspaces: workspaces)
+                .scan(now: now.addingTimeInterval(1))
+            return temp.appendingPathComponent(name + ".bin")
+        }
         // Before account attribution existed, a session could be cached and then archived.
         // Its deleted original and its identified archive must still count as one owned response.
-        var legacyCache = try JSONSerialization.jsonObject(with: Data(contentsOf: cacheURL)) as! [String: Any]
-        var legacyFiles = legacyCache["files"] as! [String: [String: Any]]
-        let archiveKey = legacyFiles.keys.first { $0.hasSuffix("/archived_sessions/session.jsonl") }!
-        var legacyCopy = legacyFiles[archiveKey]!
-        var legacyState = legacyCopy["state"] as! [String: Any]
-        legacyState.removeValue(forKey: "ownerAccountID")
-        legacyCopy["state"] = legacyState
-        legacyCopy["ownerChecked"] = true
-        legacyFiles[codexHome.appendingPathComponent("sessions/deleted-original.jsonl").path] = legacyCopy
-        legacyCache["files"] = legacyFiles
-        try JSONSerialization.data(withJSONObject: legacyCache).write(to: cacheURL)
-        let recoveredArchive = ActivityIndex(cacheURL: cacheURL, workspaces: workspaces).scan(now: now.addingTimeInterval(1))
+        let deletedOriginal = codexHome.appendingPathComponent("sessions/deleted-original.jsonl").path
+        let recoveredURL = try migrate([archived.path: try legacyEntry(keepOwner: true, ownerChecked: true),
+                                        deletedOriginal: try legacyEntry(keepOwner: false, ownerChecked: true)], to: "recovered")
+        let recoveredArchive = ActivityIndex(cacheURL: recoveredURL, workspaces: workspaces).scan(now: now.addingTimeInterval(1))
         for period in ActivityPeriod.allCases {
             let recoveredWindow = recoveredArchive.window(period)
             require(recoveredWindow.total(accountID: personalID).tokens == 320
@@ -175,24 +243,91 @@ import Foundation
         }
 
         // Simulate the previous cache schema, which did not retain an owner field.
-        var saved = try JSONSerialization.jsonObject(with: Data(contentsOf: cacheURL)) as! [String: Any]
-        var files = saved["files"] as! [String: [String: Any]]
-        let key = archiveKey
-        var file = files[key]!
-        var state = file["state"] as! [String: Any]
-        state.removeValue(forKey: "ownerAccountID")
-        file["state"] = state
-        file.removeValue(forKey: "ownerChecked")
-        files[key] = file
-        saved["files"] = files
-        try JSONSerialization.data(withJSONObject: saved).write(to: cacheURL)
-        let warm = ActivityIndex(cacheURL: cacheURL, workspaces: workspaces).scan(now: now.addingTimeInterval(2))
+        let ownerlessURL = try migrate([archived.path: try legacyEntry(keepOwner: false, ownerChecked: nil),
+                                        deletedOriginal: try legacyEntry(keepOwner: false, ownerChecked: true)], to: "ownerless")
+        let warm = ActivityIndex(cacheURL: ownerlessURL, workspaces: workspaces).scan(now: now.addingTimeInterval(2))
         require(warm.bytesRead == 0 && warm.window(.day).total(accountID: personalID).tokens == 320,
                 "Account attribution survives a warm restart")
-        try FileManager.default.removeItem(at: archive.appendingPathComponent("session.jsonl"))
-        let missing = ActivityIndex(cacheURL: cacheURL, workspaces: workspaces).scan(now: now.addingTimeInterval(3))
+        try FileManager.default.removeItem(at: archived)
+        let missing = ActivityIndex(cacheURL: ownerlessURL, workspaces: workspaces).scan(now: now.addingTimeInterval(3))
         require(missing.window(.day).total(accountID: personalID).tokens == 320,
                 "Retain attributed consumption after an archived transcript disappears")
+        try setupTests()
         print("Workspace tests passed")
+    }
+
+    static func setupTests() throws {
+        let fm = FileManager.default
+        let home = fm.temporaryDirectory.appendingPathComponent("usage-setup-test-\(UUID())")
+        defer { try? fm.removeItem(at: home) }
+        for (folder, marker) in [(".claude", "settings.json"), (".claude-side", "projects"), (".codex", "auth.json")] {
+            try fm.createDirectory(at: home.appendingPathComponent(folder), withIntermediateDirectories: true)
+            fm.createFile(atPath: home.appendingPathComponent(folder).appendingPathComponent(marker).path, contents: Data("{}".utf8))
+        }
+        let detected = WorkspaceStore.detect(home: home)
+
+        // First launch: everything found is on, grouped by label, and the default Claude folder's group is in the menu bar.
+        let fresh = AccountSetup(config: nil, detected: detected, menuBarGroup: nil, openAtLogin: false, userHome: home)
+        require(fresh.items.count == 3 && fresh.items.allSatisfy(\.enabled) && fresh.suggestions.isEmpty, "Onboarding starts with every account found")
+        require(fresh.groups.map(\.name) == ["Default", "Side"] && fresh.menuBarGroup == "default", "Default group first, in the menu bar")
+
+        // Labels, moves and new groups end up in the saved file.
+        let side = fresh.items.first { $0.home.hasSuffix(".claude-side") }!
+        fresh.items[fresh.binding(side.id)!].label = "Side projects"
+        let personal = fresh.addGroup("Personal")
+        fresh.move(side.id, to: personal)
+        fresh.groups[0].name = "Work"
+        fresh.menuBarGroup = personal
+        var config = fresh.makeConfig()
+        require(config.workspaces.map(\.name) == ["Work", "Personal"], "Empty groups are dropped on save")
+        require(config.workspaces[1].accounts == [.init(provider: .claude, home: "~/.claude-side", label: "Side projects")],
+                "Accounts keep their label and a ~ path")
+        require(fresh.savedMenuBarGroup == personal, "Keep the chosen menu bar group")
+        fresh.deleteGroup(personal)
+        require(fresh.items.first { $0.id == side.id }?.groupID == "default" && fresh.menuBarGroup == "default",
+                "Deleting a group keeps its accounts in another group")
+
+        // Saved layouts offer folders found later, switched off.
+        config = WorkspaceConfig(workspaces: [.init(id: "work", name: "Work", accounts: [.init(provider: .claude, home: "~/.claude", label: "Work")])])
+        let settings = AccountSetup(config: config, detected: detected, menuBarGroup: "work", openAtLogin: false, userHome: home)
+        require(settings.suggestions.map(\.folder).sorted() == [home.path + "/.claude-side", home.path + "/.codex"].map { WorkspaceStore.tildePath($0) }.sorted(),
+                "Offer detected folders that aren't in the layout")
+        let codex = settings.suggestions.first { $0.provider == .codex }!
+        settings.move(codex.id, to: "work")
+        settings.remove(codex.id)
+        require(settings.suggestions.contains { $0.id == codex.id }, "Removing a detected folder turns it back into a suggestion")
+
+        // New accounts get their own folder, never an existing one, and their own group.
+        require(settings.newHome(.claude, label: "Side") == home.appendingPathComponent(".claude-side-2").path, "Skip existing folders")
+        require(settings.newHome(.codex, label: "Client A") == home.appendingPathComponent(".codex-client-a").path, "Slug the label")
+        require(settings.newHome(.antigravity, label: "x") == home.appendingPathComponent(".gemini").path, "Antigravity has one folder")
+        let added = settings.addAccount(.codex, label: "Client A", home: home.appendingPathComponent(".codex-client-a").path, signedIn: true)
+        let addedItem = settings.items.first { $0.id == added }!
+        require(settings.groups.first { $0.id == addedItem.groupID }?.name == "Client A", "A new account gets a group named after it")
+        let again = settings.addAccount(.claude, label: "Client A", home: home.appendingPathComponent(".claude-client-a").path, signedIn: true)
+        require(settings.items.first { $0.id == again }?.groupID == addedItem.groupID, "Same label, other provider: same group")
+        try settings.apply(defaults: UserDefaults(suiteName: "usage-setup-\(UUID())")!)
+        require(WorkspaceStore.load(home: home)?.workspaces.map(\.name) == ["Work", "Client A"], "Apply writes the layout")
+
+        // Keychain names match Claude Code's, and switching writes plain exports.
+        require(SignInStatus.claudeKeychainService(home: "/Users/arthur/.claude-personal", userHome: URL(fileURLWithPath: "/Users/arthur"))
+                == "Claude Code-credentials-09e0bdbc", "Namespaced Claude Keychain item")
+        require(SignInStatus.claudeKeychainService(home: "/Users/arthur/.claude/", userHome: URL(fileURLWithPath: "/Users/arthur"))
+                == "Claude Code-credentials", "Default Claude Keychain item")
+        let defaults = UserDefaults(suiteName: "usage-switch-\(UUID())")!
+        defaults.set(true, forKey: TerminalAccounts.enabledKey(.claude))
+        defaults.set(home.appendingPathComponent(".claude-side").path, forKey: TerminalAccounts.activeKey(.claude))
+        defaults.set(true, forKey: TerminalAccounts.enabledKey(.codex))
+        defaults.set(home.appendingPathComponent(".codex").path, forKey: TerminalAccounts.activeKey(.codex))
+        let env = TerminalAccounts.envFile(defaults, userHome: home)
+        require(env.contains("export CLAUDE_CONFIG_DIR='\(home.appendingPathComponent(".claude-side").path)'") && env.contains("unset CODEX_HOME"),
+                "Export a chosen folder; unset the variable for the default one")
+        defaults.set(false, forKey: TerminalAccounts.enabledKey(.codex))
+        require(!TerminalAccounts.envFile(defaults, userHome: home).contains("CODEX_HOME"), "Leave providers without switching alone")
+        try TerminalAccounts.installHook(home: home)
+        try TerminalAccounts.installHook(home: home)
+        let rc = try String(contentsOf: TerminalAccounts.shellFiles(home: home)[0], encoding: .utf8)
+        require(rc.components(separatedBy: TerminalAccounts.hookMarker).count == 2 && TerminalAccounts.hookInstalled(home: home),
+                "Add the shell line once")
     }
 }

@@ -18,14 +18,24 @@ final class PanelModel: ObservableObject {
     @Published var selectedPeriod = ActivityPeriod(rawValue: UserDefaults.standard.string(forKey: "activity-period") ?? "D") ?? .day {
         didSet { UserDefaults.standard.set(selectedPeriod.rawValue, forKey: "activity-period") }
     }
+    /// Settings replace the usage view while this is set.
+    @Published var editing: AccountSetup?
+    @Published var signingIn: [String: SignInSession] = [:]
     var refresh: () -> Void = {}
     var settings: () -> Void = {}
+    var finishSettings: (_ save: Bool) -> Void = { _ in }
+    var checkForUpdates: () -> Void = {}
+    var setUpAgain: () -> Void = {}
+    var signIn: (AccountProfile) -> Void = { _ in }
     var quit: () -> Void = {}
     var layoutChanged: () -> Void = {}
 }
 
 enum ProviderIcon {
     static func image(_ provider: Provider) -> NSImage {
+        if provider == .antigravity, let symbol = NSImage(systemSymbolName: "sparkle", accessibilityDescription: nil) {
+            return symbol
+        }
         let name = provider == .claude ? "claude" : "openai"
         let image = Bundle.main.url(forResource: name, withExtension: "png")
             .flatMap { NSImage(contentsOf: $0) } ?? NSImage(size: NSSize(width: 18, height: 18))
@@ -34,9 +44,19 @@ enum ProviderIcon {
     }
 
     static func tint(_ provider: Provider) -> NSColor {
-        provider == .claude
+        if provider == .antigravity { return .systemBlue }
+        return provider == .claude
             ? NSColor(srgbRed: 0.851, green: 0.467, blue: 0.341, alpha: 1)
             : NSColor(srgbRed: 0.063, green: 0.639, blue: 0.498, alpha: 1)
+    }
+
+    /// The tinted icon at a fixed point size, for places that draw images at their own size (menus).
+    static func panelImage(_ provider: Provider, size: CGFloat) -> NSImage {
+        let source = panelImage(provider)
+        return NSImage(size: NSSize(width: size, height: size), flipped: false) { rect in
+            source.draw(in: rect)
+            return true
+        }
     }
 
     static func panelImage(_ provider: Provider) -> NSImage {
@@ -108,6 +128,25 @@ struct UsagePanel: View {
     }
 
     var body: some View {
+        if let setup = model.editing {
+            PanelTopLayout {
+                SettingsPanel(setup: setup, done: model.finishSettings, checkForUpdates: model.checkForUpdates,
+                              setUpAgain: model.setUpAgain, layoutChanged: model.layoutChanged,
+                              plans: Dictionary(model.entries.compactMap { entry in
+                                  entry.state?.usage?.plan.map { ("\(entry.profile.provider.rawValue):\(entry.profile.homePath ?? "")",
+                                                                  $0.replacingOccurrences(of: "Claude ", with: "")) }
+                              }, uniquingKeysWith: { first, _ in first }))
+                    .padding(18)
+                    .frame(width: 360)
+            }
+            .clipped()
+            .background(Color(nsColor: .windowBackgroundColor))
+        } else {
+            usageBody
+        }
+    }
+
+    private var usageBody: some View {
         TimelineView(.periodic(from: .now, by: 60)) { context in
             PanelTopLayout {
                 VStack(alignment: .leading, spacing: 18) {
@@ -161,6 +200,7 @@ struct UsagePanel: View {
                 Text(note).font(.system(size: 12)).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            if UsagePresentation.needsSignIn(entry.state) { signedOutRow(entry, group: nil) }
         }
     }
 
@@ -188,19 +228,61 @@ struct UsagePanel: View {
             if expanded {
                 ForEach(workspace.profiles, id: \.id) { profile in
                     if let entry = model.entries.first(where: { $0.id == profile.id }) {
-                        compactProvider(entry, now: now)
+                        if UsagePresentation.needsSignIn(entry.state) {
+                            signedOutRow(entry, group: workspace.name)
+                        } else {
+                            compactProvider(entry, group: workspace.name, now: now)
+                        }
                     }
                 }
             }
         }
     }
 
-    private func compactProvider(_ entry: PanelEntry, now: Date) -> some View {
+    /// The account's label, after the provider, when it differs from its group's name.
+    private func title(_ profile: AccountProfile, group: String?) -> String {
+        let provider = profile.provider == .claude ? "Claude" : profile.provider.title
+        guard let group, profile.name.caseInsensitiveCompare(group) != .orderedSame else { return provider }
+        return "\(provider) · \(profile.name)"
+    }
+
+    /// A quiet row instead of empty bars: who is signed out, and one button to fix it.
+    private func signedOutRow(_ entry: PanelEntry, group: String?) -> some View {
+        let provider = entry.profile.provider
+        let label = entry.profile.name
+        return HStack(spacing: 10) {
+            ProviderTile(provider: provider, size: 24, muted: true)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("\(provider == .claude ? "Claude" : provider.title) · \(label)")
+                    .font(.system(size: 13, weight: .medium)).lineLimit(1)
+                if let session = model.signingIn[entry.id] {
+                    SessionStatus(session: session, compact: true)
+                } else {
+                    Text("Signed out, usage paused").font(.system(size: 11)).foregroundStyle(.secondary)
+                }
+            }
+            Spacer(minLength: 6)
+            if model.signingIn[entry.id] == nil {
+                Button("Sign in") { model.signIn(entry.profile) }
+                    .controlSize(.small)
+                    .help(signInHelp(provider))
+            }
+        }
+        .padding(.horizontal, 10).padding(.vertical, 8)
+        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.primary.opacity(0.04)))
+        .padding(.vertical, 2)
+        .accessibilityElement(children: .combine)
+    }
+
+    private func compactProvider(_ entry: PanelEntry, group: String? = nil, now: Date) -> some View {
         let usage = entry.state?.usage
-        let primary = (usage?.windows ?? []).filter {
-            entry.profile.provider == .claude
-                ? $0.label == "5 hours" || $0.label == "Weekly"
-                : $0.label == "Weekly" || $0.label == "Monthly credit limit"
+        let provider = entry.profile.provider
+        let primary = (usage?.windows ?? []).filter { window in
+            switch provider {
+            case .antigravity: return UsagePresentation.isGeminiWindow(window)
+            case .claude: return window.label == "5 hours" || window.label == "Weekly"
+            default: return window.label == "Weekly" || window.label == "Monthly credit limit"
+            }
         }
         let extra = (usage?.windows ?? []).filter { window in !primary.contains(window) }
         let expanded = expandedExtraLimits.contains(entry.id)
@@ -208,8 +290,8 @@ struct UsagePanel: View {
             HStack(spacing: 6) {
                 Image(nsImage: ProviderIcon.panelImage(entry.profile.provider))
                     .renderingMode(.original).resizable().frame(width: 16, height: 16).accessibilityHidden(true)
-                Text(entry.profile.provider == .claude ? "Claude" : "Codex")
-                    .font(.system(size: 13, weight: .medium))
+                Text(title(entry.profile, group: group))
+                    .font(.system(size: 13, weight: .medium)).lineLimit(1)
                 Spacer()
                 let plan = usage?.plan?.replacingOccurrences(of: "Claude ", with: "") ?? ""
                 let credits = usage?.resetCredits.map { " · \($0) resets" } ?? ""
@@ -250,7 +332,7 @@ struct UsagePanel: View {
             .replacingOccurrences(of: "Reset due · refresh to update", with: "Due")
         return HStack(spacing: 8) {
             Text(window.shortLabel == "W" ? "Week" : window.shortLabel)
-                .frame(width: 43, alignment: .leading).lineLimit(1)
+                .frame(width: provider == .antigravity ? 100 : 43, alignment: .leading).lineLimit(1)
             GeometryReader { geometry in
                 ZStack(alignment: .leading) {
                     Capsule().fill(Color.primary.opacity(0.08)).frame(height: 4)
@@ -299,7 +381,7 @@ struct UsagePanel: View {
                 }
                 .frame(width: 126, height: 22, alignment: .trailing)
             }.padding(.bottom, 2)
-            ForEach(model.entries.sorted {
+            ForEach(model.entries.filter { $0.profile.provider == .claude || $0.profile.provider == .codex }.sorted {
                 $0.profile.provider == $1.profile.provider ? $0.profile.name < $1.profile.name
                     : $0.profile.provider.rawValue < $1.profile.provider.rawValue
             }) { entry in
@@ -426,6 +508,7 @@ struct UsagePanel: View {
     }
 
     private func statusNote(_ state: UsageState?, empty: Bool) -> String? {
+        if UsagePresentation.needsSignIn(state) { return nil }
         switch state {
         case .stale(_, let reason): return "Cached usage · \(reason)"
         case .unavailable(let reason): return reason

@@ -208,6 +208,10 @@ enum UsageCache {
         return try? JSONDecoder().decode(ProviderUsage.self, from: data)
     }
 
+    static func remove(_ id: String) {
+        UserDefaults.standard.removeObject(forKey: key(id))
+    }
+
     static func initialStates(
         _ profiles: [AccountProfile],
         loader: (String) -> ProviderUsage? = { UsageCache.load($0) }

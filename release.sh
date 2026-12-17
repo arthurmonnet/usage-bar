@@ -48,10 +48,9 @@ else
 fi
 [ -n "$IDENTITY" ] || { echo "No matching code-signing identity found" >&2; exit 1; }
 
-BUILD_DIR="$RELEASE_BUILD" INSTALL=0 SIGN_IDENTITY="$IDENTITY" ./build.sh
+DEV_BUILD=0 BUILD_DIR="$RELEASE_BUILD" INSTALL=0 SIGN_IDENTITY="$IDENTITY" ./build.sh
 codesign --verify --deep --strict "$APP_PATH"
 file "$APP_PATH/Contents/MacOS/UsageBar" | grep -q 'arm64'
-file "$APP_PATH/Contents/MacOS/UsageBar" | grep -q 'x86_64'
 
 rm -rf dist
 mkdir -p dist

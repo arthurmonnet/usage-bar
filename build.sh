@@ -17,21 +17,26 @@ mkdir -p "$BUILD/$APP/Contents/MacOS"
 mkdir -p "$BUILD/$APP/Contents/Resources"
 mkdir -p "$BUILD/$APP/Contents/Frameworks"
 cp Info.plist "$BUILD/$APP/Contents/Info.plist"
+# Local builds never auto-check for updates: their build number is lower than any
+# published release, so Sparkle would offer to replace them with an older build.
+# release.sh sets DEV_BUILD=0.
+if [ "${DEV_BUILD:-1}" = "1" ]; then
+  PLIST="$BUILD/$APP/Contents/Info.plist"
+  /usr/libexec/PlistBuddy -c "Set :SUEnableAutomaticChecks false" "$PLIST"
+  DEV_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$PLIST")-dev"
+  /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $DEV_VERSION" "$PLIST"
+fi
 cp assets/claude.png assets/openai.png "$BUILD/$APP/Contents/Resources/"
 cp assets/AppIcon.icns "$BUILD/$APP/Contents/Resources/AppIcon.icns"
 cp bin/claude-account "$BUILD/$APP/Contents/Resources/claude-account"
 cp -R vendor/Sparkle.framework "$BUILD/$APP/Contents/Frameworks/"
 chmod +x "$BUILD/$APP/Contents/Resources/claude-account"
 
-for arch in arm64 x86_64; do
-  xcrun swiftc -O -target "$arch-apple-macos13.0" Sources/*.swift \
-    -F vendor -framework Sparkle \
-    -Xlinker -rpath -Xlinker @executable_path/../Frameworks \
-    -o "$BUILD/$EXECUTABLE-$arch"
-done
-lipo -create "$BUILD/$EXECUTABLE-arm64" "$BUILD/$EXECUTABLE-x86_64" \
-  -output "$BUILD/$APP/Contents/MacOS/$EXECUTABLE"
-rm "$BUILD/$EXECUTABLE-arm64" "$BUILD/$EXECUTABLE-x86_64"
+# Apple silicon only.
+xcrun swiftc -O -target arm64-apple-macos13.0 Sources/*.swift \
+  -F vendor -framework Sparkle \
+  -Xlinker -rpath -Xlinker @executable_path/../Frameworks \
+  -o "$BUILD/$APP/Contents/MacOS/$EXECUTABLE"
 xattr -cr "$BUILD/$APP"
 
 FRAMEWORK="$BUILD/$APP/Contents/Frameworks/Sparkle.framework"

@@ -79,6 +79,7 @@ enum AccountStore {
         case .codex: return home.appendingPathComponent(".codex")
         case .grok: return home.appendingPathComponent(".grok")
         case .kimi: return home.appendingPathComponent(".kimi-code")
+        case .antigravity: return home.appendingPathComponent(".gemini")
         }
     }
 
@@ -392,6 +393,8 @@ enum ProviderClient {
             return fetchGrok(profile)
         case .kimi:
             return fetchKimi(profile)
+        case .antigravity:
+            return (nil, "Configure Antigravity in a workspace")
         }
     }
 

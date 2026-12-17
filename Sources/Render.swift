@@ -113,31 +113,36 @@ enum Render {
     }
 
     /// One line, template-tinted by macOS for the actual menu-bar background.
-    static func statusSummary(claude: UsageState?, codex: UsageState?, now: Date = Date()) -> NSImage {
+    static func statusSummary(_ entries: [(provider: Provider, state: UsageState?)],
+                              now: Date = Date()) -> NSImage {
         let text = NSMutableAttributedString()
-        for (index, entry) in [(Provider.claude, claude), (.codex, codex)].enumerated() {
+        for (index, entry) in entries.enumerated() {
             if index > 0 { text.append(NSAttributedString(string: "    ")) }
             let attachment = NSTextAttachment()
-            if entry.0 == .claude {
-                let session = UsagePresentation.statusWindow(entry.1?.usage, provider: .claude)
+            if entry.provider == .claude {
+                let session = UsagePresentation.statusWindow(entry.state?.usage, provider: .claude)
                 attachment.image = claudeSessionIcon(session, now: now)
                 attachment.bounds = NSRect(x: 0, y: -6, width: 22, height: 22)
             } else {
-                attachment.image = ProviderIcon.image(entry.0)
+                attachment.image = ProviderIcon.image(entry.provider)
                 attachment.bounds = NSRect(x: 0, y: -3, width: 16, height: 16)
             }
             text.append(NSAttributedString(attachment: attachment))
-            let window = UsagePresentation.statusWindow(entry.1?.usage, provider: entry.0)
-            let value = window.map { String(format: "%.0f%%", $0.usedPercent) } ?? "—"
-            let stale = entry.1?.isStale == true ? "~" : ""
-            text.append(NSAttributedString(string: " \(value)\(stale)", attributes: [
-                .font: NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .medium),
-                .foregroundColor: NSColor.black,
-            ]))
-            if entry.0 == .claude {
-                let weekly = entry.1?.usage?.windows.first { $0.durationMinutes == 10_080 }
+            let noSession = UsagePresentation.hasNoSessionLimit(entry.state?.usage, provider: entry.provider)
+            let stale = entry.state?.isStale == true ? "~" : ""
+            if !noSession {
+                let window = UsagePresentation.statusWindow(entry.state?.usage, provider: entry.provider)
+                let value = window.map { String(format: "%.0f%%", $0.usedPercent) } ?? "—"
+                text.append(NSAttributedString(string: " \(value)\(stale)", attributes: [
+                    .font: NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .medium),
+                    .foregroundColor: NSColor.black,
+                ]))
+            }
+            if entry.provider == .claude {
+                let weekly = entry.state?.usage?.windows.first { $0.durationMinutes == 10_080 }
                 let value = weekly.map { String(format: "%.0f%%", $0.usedPercent) } ?? "—"
-                text.append(NSAttributedString(string: " | \(value)\(stale)", attributes: [
+                if !noSession { text.append(separator()) }
+                text.append(NSAttributedString(string: "\(noSession ? " " : "")\(value)\(stale)", attributes: [
                     .font: NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .medium),
                     .foregroundColor: NSColor.black,
                 ]))
@@ -150,6 +155,19 @@ enum Render {
         }
         image.isTemplate = true
         return image
+    }
+
+    /// The hairline between the 5-hour and weekly values: thinner and fainter than a typed "|".
+    private static func separator() -> NSAttributedString {
+        let image = NSImage(size: NSSize(width: 13, height: 11), flipped: false) { _ in
+            NSColor.black.withAlphaComponent(0.35).setFill()
+            NSBezierPath(roundedRect: NSRect(x: 6, y: 0.5, width: 1, height: 10), xRadius: 0.5, yRadius: 0.5).fill()
+            return true
+        }
+        let attachment = NSTextAttachment()
+        attachment.image = image
+        attachment.bounds = NSRect(x: 0, y: -1, width: 13, height: 11)
+        return NSAttributedString(attachment: attachment)
     }
 
     static func gaugeImage(_ percent: Double) -> NSImage {

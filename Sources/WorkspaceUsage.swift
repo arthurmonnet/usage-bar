@@ -17,7 +17,7 @@ private final class QuotaProbe {
     }
 
     func run(executable: String, arguments: [String], environment: [String: String],
-             initial: [String: Any], receive: @escaping ([String: Any], QuotaProbe) -> Bool) -> Bool {
+             initial: [String: Any]? = nil, receive: @escaping ([String: Any], QuotaProbe) -> Bool) -> Bool {
         process.executableURL = URL(fileURLWithPath: executable)
         process.arguments = arguments
         process.environment = environment
@@ -56,7 +56,8 @@ private final class QuotaProbe {
             output.fileHandleForReading.readabilityHandler = nil
             return false
         }
-        send(initial)
+        if let initial { send(initial) }
+        else { try? input.fileHandleForWriting.close() }
         let finished = complete.wait(timeout: .now() + 30) == .success
         lock.lock()
         stopped = true
@@ -74,6 +75,9 @@ private final class QuotaProbe {
 }
 
 enum WorkspaceUsageClient {
+    static let claudeSignInRequired = SignInReason.claude
+    static let antigravitySignInRequired = SignInReason.antigravity
+
     static func binary(_ name: String) -> String? {
         if let existing = AccountStore.executable(name) { return existing }
         let home = FileManager.default.homeDirectoryForCurrentUser
@@ -90,14 +94,88 @@ enum WorkspaceUsageClient {
             env["ENABLE_CLAUDEAI_MCP_SERVERS"] = "false"
             env["CLAUDE_CODE_AUTO_CONNECT_IDE"] = "0"
             env["CLAUDE_CODE_IDE_SKIP_AUTO_INSTALL"] = "1"
-        } else {
+        } else if profile.provider == .codex {
             env["CODEX_HOME"] = profile.homePath
+        } else if profile.provider == .antigravity {
+            env["GEMINI_HOME"] = profile.usesCurrentHome ? nil : profile.homePath
         }
         return env
     }
 
     static func fetch(_ profile: AccountProfile) -> (ProviderUsage?, String) {
-        profile.provider == .claude ? claude(profile) : codex(profile)
+        switch profile.provider {
+        case .claude: return claude(profile)
+        case .codex: return codex(profile)
+        case .antigravity: return antigravity(profile)
+        case .grok, .kimi: return ProviderClient.fetch(profile)
+        }
+    }
+
+    static func parseAntigravity(_ message: [String: Any]) -> ProviderUsage? {
+        guard let command = message["command"] as? [String: Any], command["name"] as? String == "usage",
+              let data = command["data"] as? [String: Any],
+              let groups = data["groups"] as? [[String: Any]] else { return nil }
+
+        let windows = groups.flatMap { group -> [UsageWindow] in
+            guard let name = group["name"] as? String,
+                  let buckets = group["buckets"] as? [[String: Any]] else { return [] }
+            let shortName = ["Gemini Models": "Gemini", "Claude and GPT models": "Claude/GPT"][name] ?? name
+            return buckets.compactMap { bucket -> UsageWindow? in
+                guard let window = bucket["window"] as? String,
+                      let remaining = (bucket["remaining_fraction"] as? NSNumber)?.doubleValue,
+                      (0...1).contains(remaining) else { return nil }
+                let interval: (label: String, minutes: Int)
+                switch window {
+                case "weekly": interval = ("Week", 10_080)
+                case "5h": interval = ("5h", 300)
+                default: return nil
+                }
+                let reset = UsageAPI.parseDate(bucket["reset_time"]).flatMap {
+                    $0.timeIntervalSince1970 > 0 ? $0 : nil
+                }
+                return UsageWindow(label: "\(name) · \(interval.label)", shortLabel: "\(shortName) · \(interval.label)",
+                    usedPercent: (1 - remaining) * 100, resetsAt: reset, durationMinutes: interval.minutes)
+            }.sorted { ($0.durationMinutes ?? 0) < ($1.durationMinutes ?? 0) }
+        }
+        return windows.isEmpty ? nil : ProviderUsage(windows: windows, fetchedAt: Date())
+    }
+
+    private static func antigravity(_ profile: AccountProfile) -> (ProviderUsage?, String) {
+        guard let binary = binary("agy") else { return (nil, "Install Antigravity CLI to see usage") }
+        var result: ProviderUsage?
+        var failure = "Antigravity usage unavailable"
+        let probe = QuotaProbe()
+        let finished = probe.run(executable: binary, arguments: ["usage", "--output-format", "stream-json"],
+                                environment: environment(profile)) { message, _ in
+            if let usage = parseAntigravity(message) { result = usage }
+            let status = message["result"] as? [String: Any] ?? message
+            let error = (status["error"] as? [String: Any])?["message"] as? String
+                ?? status["error"] as? String
+                ?? status["response"] as? String
+            if error?.localizedCaseInsensitiveContains("sign in") == true {
+                failure = antigravitySignInRequired
+            }
+            return false
+        }
+        return (result, result != nil ? "" : finished ? failure : "Antigravity usage timed out")
+    }
+
+    private static func claudePlan(_ account: [String: Any]?, profile: AccountProfile) -> String? {
+        let plan = account?["subscriptionType"] as? String
+        guard plan == "Claude Team" || plan == "Team",
+              let email = account?["email"] as? String,
+              let homePath = profile.homePath else { return plan }
+        let configHome = profile.usesCurrentHome ? FileManager.default.homeDirectoryForCurrentUser
+            : URL(fileURLWithPath: homePath, isDirectory: true)
+        guard let data = try? Data(contentsOf: configHome.appendingPathComponent(".claude.json")),
+              let config = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let savedAccount = config["oauthAccount"] as? [String: Any],
+              let savedEmail = savedAccount["emailAddress"] as? String,
+              savedEmail.caseInsensitiveCompare(email) == .orderedSame,
+              let organization = account?["organization"] as? String,
+              savedAccount["organizationName"] as? String == organization,
+              savedAccount["seatTier"] as? String == "team_tier_1" else { return plan }
+        return "Team Premium"
     }
 
     static func parseClaude(_ value: [String: Any], plan: String?) -> ProviderUsage? {
@@ -160,7 +238,12 @@ enum WorkspaceUsageClient {
             }
             let value = response["response"] as? [String: Any] ?? [:]
             if response["request_id"] as? String == "init" {
-                plan = (value["account"] as? [String: Any])?["subscriptionType"] as? String
+                let account = value["account"] as? [String: Any]
+                if account?["tokenSource"] as? String == "none" {
+                    failure = claudeSignInRequired
+                    return true
+                }
+                plan = claudePlan(account, profile: profile)
                 connection.send(["type": "control_request", "request_id": "usage",
                                  "request": ["subtype": "get_usage", "skipBehaviors": true]])
             } else if response["request_id"] as? String == "usage" {
@@ -196,9 +279,15 @@ enum WorkspaceUsageClient {
                         let value = message["result"] as? [String: Any]
                         let limits = value?["rateLimits"] as? [String: Any]
                         let kind = limits?["planType"] as? String ?? plan
-                        usage.plan = kind.map {
-                            $0.lowercased().contains("business") ? "Business"
-                                : $0.replacingOccurrences(of: "_", with: " ").capitalized
+                        usage.plan = kind.map { planType in
+                            switch planType.lowercased() {
+                            case "self_serve_business_prolite", "business_premium":
+                                return "Business Premium"
+                            case let type where type.contains("business"):
+                                return "Business"
+                            default:
+                                return planType.replacingOccurrences(of: "_", with: " ").capitalized
+                            }
                         }
                         usage.resetCredits = (value?["rateLimitResetCredits"] as? [String: Any])?["availableCount"] as? Int
                         result = usage

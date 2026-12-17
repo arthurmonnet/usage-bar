@@ -7,7 +7,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSPopo
     let menu = NSMenu()
     let popover = NSPopover()
     let panelModel = PanelModel()
-    let workspaces = WorkspaceStore.workspaces()
+    var workspaces = WorkspaceStore.workspaces()
+    var onboarding: OnboardingWindowController?
     var panelController: NSHostingController<UsagePanel>?
     var panelResizeObserver: NSObjectProtocol?
     private var panelResizeScheduled = false
@@ -38,7 +39,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSPopo
         popover.animates = false
         popover.delegate = self
         panelModel.refresh = { [weak self] in self?.refresh() }
-        panelModel.settings = { [weak self] in self?.showSettings() }
+        panelModel.settings = { [weak self] in self?.openSettings() }
+        panelModel.finishSettings = { [weak self] in self?.finishSettings(save: $0) }
+        panelModel.checkForUpdates = { Updater.shared.checkForUpdates() }
+        panelModel.setUpAgain = { [weak self] in self?.showOnboarding(start: .accounts) }
+        panelModel.signIn = { [weak self] in self?.signIn($0) }
         panelModel.quit = { NSApp.terminate(nil) }
         panelModel.layoutChanged = { [weak self] in self?.schedulePanelResize() }
         menu.delegate = self
@@ -51,6 +56,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSPopo
         rebuildMenu()
         Updater.shared.start()
         refresh()
+        showOnboardingIfNeeded()
 
         let timer = Timer(timeInterval: 300, repeats: true) { [weak self] _ in self?.refresh() }
         timer.tolerance = 30
@@ -86,6 +92,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSPopo
 
     func refresh() {
         refreshActivity(force: true)
+        // At most hourly; re-prices activity only when the list actually changed.
+        CommunityPrices.shared.checkIfDue { [weak self] in self?.refreshActivity(force: true) }
         guard !refreshing else {
             refreshPending = true
             return
@@ -149,7 +157,103 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSPopo
         }
     }
 
+    /// The provider's browser sign-in, watched from the panel row; usage refreshes once it lands.
+    func signIn(_ profile: AccountProfile) {
+        guard let home = profile.homePath else { return }
+        let session = panelModel.signingIn[profile.id] ?? SignInSession(provider: profile.provider, home: home)
+        session.onSignedIn = { [weak self] in
+            self?.panelModel.signingIn[profile.id] = nil
+            self?.refresh()
+        }
+        panelModel.signingIn[profile.id] = session
+        session.start()
+        schedulePanelResize()
+    }
+
+    // MARK: - Settings and onboarding
+
+    func openSettings() {
+        // Start from what the panel shows now, saved or detected; other folders found are offered.
+        let setup = AccountSetup(config: WorkspaceStore.config(), detected: WorkspaceStore.detect(),
+                                 menuBarGroup: WorkspaceStore.selected(defaults, in: workspaces))
+        NSApp.activate(ignoringOtherApps: true)
+        panelModel.editing = setup
+        schedulePanelResize()
+    }
+
+    func finishSettings(save: Bool) {
+        guard let setup = panelModel.editing else { return }
+        panelModel.editing = nil
+        if save {
+            do {
+                try setup.apply(defaults: defaults)
+                reloadWorkspaces()
+            } catch {
+                errorAlert("Couldn't save settings", error.localizedDescription)
+            }
+        }
+        schedulePanelResize()
+    }
+
+    /// Reads the saved layout again and re-checks every account.
+    func reloadWorkspaces() {
+        workspaces = WorkspaceStore.workspaces()
+        let profiles = workspaces.flatMap(\.profiles)
+        let initial = UsageCache.initialStates(profiles)
+        usage = Dictionary(uniqueKeysWithValues: profiles.map { ($0.id, usage[$0.id] ?? initial[$0.id]) }
+            .compactMap { id, state in state.map { (id, $0) } })
+        activityQueue.async { [weak self] in
+            self?.activityIndex = nil
+            DispatchQueue.main.async { self?.refreshActivity(force: true) }
+        }
+        updateStatusButton()
+        rebuildMenu()
+        refresh()
+    }
+
+    private static let onboardingKey = "did-show-onboarding"
+
+    /// First launch on a Mac without a saved layout.
+    func showOnboardingIfNeeded() {
+        guard WorkspaceStore.load() == nil, !defaults.bool(forKey: Self.onboardingKey),
+              ProcessInfo.processInfo.environment["DEBUG_SHOOT"] != "1",
+              !CommandLine.arguments.contains("--capture-live") else { return }
+        showOnboarding(start: .welcome)
+    }
+
+    func showOnboarding(start: OnboardingView.Step) {
+        popover.performClose(nil)
+        if let onboarding { onboarding.show(); return }
+        defaults.set(true, forKey: Self.onboardingKey)
+        let setup = AccountSetup(config: start == .welcome ? nil : WorkspaceStore.load(),
+                                 detected: WorkspaceStore.detect(),
+                                 menuBarGroup: WorkspaceStore.selected(defaults, in: workspaces))
+        var preview: [String: String] = [:]
+        for profile in workspaces.flatMap(\.profiles) {
+            guard let home = profile.homePath, let usage = usage[profile.id]?.usage else { continue }
+            let windows = UsagePresentation.windows(usage, provider: profile.provider)
+            preview["\(profile.provider.rawValue):\(home)"] = windows
+                .map { String(format: "%.0f%%", $0.usedPercent) }.joined(separator: " | ")
+        }
+        let controller = OnboardingWindowController(setup: setup, preview: preview, start: start) { [weak self] applied in
+            guard let self else { return }
+            if applied {
+                do { try setup.apply(defaults: self.defaults) } catch {
+                    self.errorAlert("Couldn't save your accounts", error.localizedDescription)
+                }
+                self.reloadWorkspaces()
+            }
+            DispatchQueue.main.async { self.onboarding = nil }
+        }
+        onboarding = controller
+        controller.show()
+    }
+
     func fallback(_ id: String, _ reason: String) -> UsageState {
+        if reason == WorkspaceUsageClient.claudeSignInRequired || reason == WorkspaceUsageClient.antigravitySignInRequired {
+            UsageCache.remove(id)
+            return .unavailable(reason)
+        }
         if let cached = UsageCache.load(id) { return .stale(cached, reason) }
         return .unavailable(reason)
     }
@@ -197,20 +301,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSPopo
         let profiles = displayedProfiles()
         let claude = profiles.first { $0.provider == .claude }.flatMap { usage[$0.id] }
         let codex = profiles.first { $0.provider == .codex }.flatMap { usage[$0.id] }
+        let antigravity = profiles.first { $0.provider == .antigravity }
+            ?? workspaces.lazy.flatMap(\.profiles).first { $0.provider == .antigravity }
+        var entries: [(provider: Provider, state: UsageState?)] = [(.claude, claude), (.codex, codex)]
+        if let antigravity {
+            entries.append((.antigravity, usage[antigravity.id]))
+        }
         button.title = ""
         button.imagePosition = .imageOnly
-        button.image = Render.statusSummary(claude: claude, codex: codex)
-        button.setAccessibilityLabel("Claude five-hour and weekly usage, then Codex weekly usage")
-        button.toolTip = profiles.map { profile in
+        button.image = Render.statusSummary(entries)
+        button.setAccessibilityLabel("Claude and Codex usage" + (antigravity == nil ? "" : ", and Antigravity Gemini weekly usage"))
+        var tooltipProfiles = profiles.filter { $0.provider == .claude || $0.provider == .codex }
+        if let antigravity { tooltipProfiles.append(antigravity) }
+        button.toolTip = tooltipProfiles.map { profile in
             let state = usage[profile.id]
             let value = UsagePresentation.statusWindow(state?.usage, provider: profile.provider)
                 .map { String(format: "%.0f%% used", $0.usedPercent) } ?? "Unavailable"
+            let cached = state?.isStale == true ? " (cached)" : ""
+            if profile.provider == .antigravity {
+                return "Antigravity · \(profile.name) · Gemini week: \(value)\(cached)"
+            }
             let weekly = state?.usage?.windows.first { $0.durationMinutes == 10_080 }
                 .map { String(format: "%.0f%% used", $0.usedPercent) } ?? "Unavailable"
             let reset = state?.usage?.windows.first { $0.durationMinutes == 300 }
                 .map { UsagePresentation.reset($0) } ?? "Reset time unavailable"
+            if UsagePresentation.hasNoSessionLimit(state?.usage, provider: profile.provider) {
+                return "Claude · \(profile.name) · week: \(weekly)\(cached)"
+            }
             return (profile.provider == .claude ? "Claude · 5h: \(value) · \(reset) · week: \(weekly)" : "Codex · week: \(value)")
-                + (state?.isStale == true ? " (cached)" : "")
+                + cached
         }.joined(separator: "\n")
         button.setAccessibilityValue(button.toolTip)
         panelModel.workspaces = workspaces
@@ -307,7 +426,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSPopo
             guard let self, self.popover.isShown else { return event }
             // Preserve panel controls and let the status button handle its own toggle.
             if event.window !== self.panelController?.view.window,
-               event.window !== self.statusItem.button?.window {
+               event.window !== self.statusItem.button?.window,
+               NSApp.modalWindow == nil, !(event.window is NSPanel) {
                 self.popover.performClose(nil)
             }
             return event
@@ -322,6 +442,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSPopo
     }
 
     func popoverWillClose(_ notification: Notification) {
+        // Settings save as the panel closes, like System Settings; Cancel is the way out.
+        if panelModel.editing != nil { finishSettings(save: true) }
         stopWatchingOutsideClicks()
         if let observer = panelResizeObserver {
             NotificationCenter.default.removeObserver(observer)
@@ -455,9 +577,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSPopo
         workspaceMenu.submenu = choices
         menu.addItem(workspaceMenu)
         menu.addItem(.separator())
-        let connections = NSMenuItem(title: "Connections from T3 Code", action: nil, keyEquivalent: "")
-        connections.isEnabled = false
-        menu.addItem(connections)
         let refreshItem = NSMenuItem(title: refreshing ? "Refreshing…" : "Refresh all",
                                      action: #selector(refreshNow), keyEquivalent: "r")
         refreshItem.target = self

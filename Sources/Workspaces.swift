@@ -4,6 +4,8 @@ struct UsageWorkspace: Identifiable {
     let id: String
     let name: String
     let profiles: [AccountProfile]
+    /// Receives local activity that has no unique known owner.
+    var isActivityFallback = false
 }
 
 /// User-editable workspace layout stored in ~/.usage-bar/workspaces.json.
@@ -12,6 +14,8 @@ struct WorkspaceConfig: Codable, Equatable {
     struct Account: Codable, Equatable {
         var provider: Provider
         var home: String
+        /// The account's own name ("Side projects"). Version 1 files have none: the group name stands in.
+        var label: String? = nil
     }
 
     struct Workspace: Codable, Equatable {
@@ -20,8 +24,19 @@ struct WorkspaceConfig: Codable, Equatable {
         var accounts: [Account]
     }
 
-    var version = 1
+    var version = 2
     var workspaces: [Workspace]
+    /// Group whose accounts receive activity without a unique known owner. Nil: the default-home accounts.
+    var activityFallback: String? = nil
+
+    static let currentVersion = 2
+
+    /// Version 1 had no labels and always fell back to the group with id "personal".
+    mutating func upgrade() {
+        guard version < Self.currentVersion else { return }
+        if activityFallback == nil, workspaces.contains(where: { $0.id == "personal" }) { activityFallback = "personal" }
+        version = Self.currentVersion
+    }
 }
 
 /// A provider home folder found on this Mac.
@@ -34,6 +49,9 @@ struct DetectedAccount: Equatable {
 enum WorkspaceStore {
     static let selectionKey = "menu-workspace"
     static let supportedProviders: [Provider] = [.claude, .codex]
+    static let setupProviders: [Provider] = [.claude, .codex, .antigravity]
+    /// Antigravity keeps one Google sign-in per Mac, in this folder.
+    static let antigravityHome = "~/.gemini"
 
     static func configURL(home: URL = FileManager.default.homeDirectoryForCurrentUser) -> URL {
         home.appendingPathComponent(".usage-bar/workspaces.json")
@@ -41,8 +59,9 @@ enum WorkspaceStore {
 
     static func load(home: URL = FileManager.default.homeDirectoryForCurrentUser) -> WorkspaceConfig? {
         guard let data = try? Data(contentsOf: configURL(home: home)),
-              let config = try? JSONDecoder().decode(WorkspaceConfig.self, from: data),
+              var config = try? JSONDecoder().decode(WorkspaceConfig.self, from: data),
               !config.workspaces.isEmpty else { return nil }
+        config.upgrade()
         return config
     }
 
@@ -58,7 +77,7 @@ enum WorkspaceStore {
 
     // MARK: - Discovery
 
-    /// Finds `~/.claude*` and `~/.codex*` homes, plus custom homes declared in T3 Code.
+    /// Finds `~/.claude*` and `~/.codex*` homes, and Antigravity's `~/.gemini`.
     static func detect(home: URL = FileManager.default.homeDirectoryForCurrentUser) -> [DetectedAccount] {
         let fm = FileManager.default
         var found: [String: DetectedAccount] = [:]
@@ -81,8 +100,12 @@ enum WorkspaceStore {
                 add(provider, home.appendingPathComponent(name).path, nil)
             }
         }
-        for (provider, path, label) in t3Instances(home: home) { add(provider, path, label) }
-        return order.compactMap { found[$0] }
+        var result = order.compactMap { found[$0] }
+        let gemini = home.appendingPathComponent(".gemini")
+        if fm.fileExists(atPath: gemini.appendingPathComponent("antigravity-cli").path) {
+            result.append(DetectedAccount(provider: .antigravity, home: gemini.standardizedFileURL.path, label: "Default"))
+        }
+        return result
     }
 
     static func matchesHomeName(_ name: String, provider: Provider) -> Bool {
@@ -103,40 +126,14 @@ enum WorkspaceStore {
         return suffix.split(separator: "-").map { $0.prefix(1).uppercased() + $0.dropFirst() }.joined(separator: " ")
     }
 
-    /// T3 Code provider instances with an explicit home folder. Read-only.
-    static func t3Instances(home: URL) -> [(Provider, String, String?)] {
-        let settings = home.appendingPathComponent(".t3/userdata/settings.json")
-        guard let data = try? Data(contentsOf: settings),
-              let document = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let instances = document["providerInstances"] as? [String: [String: Any]] else { return [] }
-        return instances.keys.sorted().compactMap { key in
-            let instance = instances[key] ?? [:]
-            let provider: Provider
-            switch instance["driver"] as? String {
-            case "claudeAgent": provider = .claude
-            case "codex": provider = .codex
-            default: return nil
-            }
-            let config = instance["config"] as? [String: Any]
-            let path = (config?["homePath"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            let resolved = path.isEmpty ? home.appendingPathComponent(".\(provider.rawValue)").path : path
-            return (provider, resolved, (instance["displayName"] as? String).flatMap { workspaceLabel($0, provider: provider) })
-        }
-    }
-
-    /// "Claude Personal" → "Personal". Returns nil when nothing is left.
-    static func workspaceLabel(_ displayName: String, provider: Provider) -> String? {
-        let words = displayName.split(separator: " ").filter {
-            !["claude", "codex", "code", "openai", "chatgpt"].contains($0.lowercased())
-        }
-        return words.isEmpty ? nil : words.joined(separator: " ")
-    }
 
     /// One workspace per label, at most one account per provider in each.
-    static func defaultConfig(_ detected: [DetectedAccount]) -> WorkspaceConfig {
+    static func defaultConfig(_ detected: [DetectedAccount],
+                              home: URL = FileManager.default.homeDirectoryForCurrentUser) -> WorkspaceConfig {
         var workspaces: [WorkspaceConfig.Workspace] = []
         for account in detected {
-            let entry = WorkspaceConfig.Account(provider: account.provider, home: tildePath(account.home))
+            let entry = WorkspaceConfig.Account(provider: account.provider, home: tildePath(account.home, home: home),
+                                                label: account.label)
             if let index = workspaces.firstIndex(where: {
                 $0.name.lowercased() == account.label.lowercased()
                     && !$0.accounts.contains { $0.provider == account.provider }
@@ -179,26 +176,38 @@ enum WorkspaceStore {
     // MARK: - Resolution
 
     static func config(home: URL = FileManager.default.homeDirectoryForCurrentUser) -> WorkspaceConfig {
-        load(home: home) ?? defaultConfig(detect(home: home))
+        load(home: home) ?? defaultConfig(detect(home: home), home: home)
     }
 
     static func workspaces(home: URL = FileManager.default.homeDirectoryForCurrentUser) -> [UsageWorkspace] {
         resolve(config(home: home), home: home)
     }
 
+    static func expand(_ path: String, home: URL = FileManager.default.homeDirectoryForCurrentUser) -> String {
+        let expanded = path.hasPrefix("~") ? home.path + path.dropFirst() : path
+        return URL(fileURLWithPath: expanded).standardizedFileURL.path
+    }
+
     static func resolve(_ config: WorkspaceConfig, home: URL) -> [UsageWorkspace] {
         config.workspaces.map { workspace in
-            var seen = Set<Provider>()
+            var seen: [Provider: Int] = [:]
+            var homes = Set<String>()
             let profiles = workspace.accounts.compactMap { account -> AccountProfile? in
-                guard supportedProviders.contains(account.provider), seen.insert(account.provider).inserted else { return nil }
-                let expanded = account.home.hasPrefix("~") ? home.path + account.home.dropFirst() : account.home
-                let path = URL(fileURLWithPath: expanded).standardizedFileURL.path
-                let standard = home.appendingPathComponent(".\(account.provider.rawValue)").standardizedFileURL.path
-                return AccountProfile(id: "workspace:\(workspace.id):\(account.provider.rawValue)",
-                    provider: account.provider, name: workspace.name, homePath: path,
+                let path = expand(account.home, home: home)
+                guard setupProviders.contains(account.provider),
+                      homes.insert("\(account.provider.rawValue):\(path)").inserted else { return nil }
+                // The first account of a provider keeps the version 1 id, so cached usage survives the upgrade.
+                let count = seen[account.provider, default: 0]
+                seen[account.provider] = count + 1
+                let folder = account.provider == .antigravity ? ".gemini" : ".\(account.provider.rawValue)"
+                let standard = home.appendingPathComponent(folder).standardizedFileURL.path
+                let label = account.label?.trimmingCharacters(in: .whitespaces) ?? ""
+                return AccountProfile(id: "workspace:\(workspace.id):\(account.provider.rawValue)" + (count == 0 ? "" : ":\(count + 1)"),
+                    provider: account.provider, name: label.isEmpty ? workspace.name : label, homePath: path,
                     usesCurrentHome: path == standard)
             }
-            return UsageWorkspace(id: workspace.id, name: workspace.name, profiles: profiles)
+            return UsageWorkspace(id: workspace.id, name: workspace.name, profiles: profiles,
+                                  isActivityFallback: workspace.id == config.activityFallback)
         }
     }
 

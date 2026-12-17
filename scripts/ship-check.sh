@@ -5,12 +5,13 @@ cd "$(dirname "$0")/.."
 export CLANG_MODULE_CACHE_PATH="${TMPDIR:-/tmp}/usage-bar-clang-cache"
 export SWIFT_MODULE_CACHE_PATH="${TMPDIR:-/tmp}/usage-bar-swift-cache"
 
-sh -n build.sh install.sh release.sh fetch-sparkle.sh scripts/generate-icon.sh bin/claude-account
+sh -n build.sh install.sh release.sh fetch-sparkle.sh scripts/generate-icon.sh scripts/activity-index-bench.sh bin/claude-account
 [ -d vendor/Sparkle.framework ] || ./fetch-sparkle.sh
 xcrun swiftc -typecheck -F vendor Sources/*.swift
-xcrun swiftc -O Sources/Models.swift Sources/Workspaces.swift Sources/WorkspaceUsage.swift Sources/Activity.swift Sources/Usage.swift Sources/Store.swift Tests/WorkspaceTests.swift -o "${TMPDIR:-/tmp}/usage-bar-workspace-tests"
+xcrun swiftc -O Sources/Models.swift Sources/Workspaces.swift Sources/WorkspaceUsage.swift Sources/Activity.swift Sources/ModelPrices.swift Sources/Usage.swift Sources/Store.swift Sources/Accounts.swift Sources/AccountSetup.swift Tests/WorkspaceTests.swift -o "${TMPDIR:-/tmp}/usage-bar-workspace-tests"
 "${TMPDIR:-/tmp}/usage-bar-workspace-tests"
-xcrun swiftc -O Sources/Models.swift Sources/Workspaces.swift Sources/Activity.swift Tests/ActivityTests.swift -o "${TMPDIR:-/tmp}/usage-bar-activity-tests"
+xcrun swiftc -O Sources/Models.swift Sources/Workspaces.swift Sources/Activity.swift Sources/ModelPrices.swift Tests/ActivityTests.swift -o "${TMPDIR:-/tmp}/usage-bar-activity-tests"
+xcrun swiftc -D NEW_INDEX Sources/Models.swift Sources/Workspaces.swift Sources/Activity.swift Sources/ModelPrices.swift Tests/ActivityIndexBench.swift -o "${TMPDIR:-/tmp}/usage-bar-activity-index-bench"
 "${TMPDIR:-/tmp}/usage-bar-activity-tests"
 xcrun swiftc Sources/Models.swift Sources/Presentation.swift Tests/PresentationTests.swift -o "${TMPDIR:-/tmp}/usage-bar-presentation-tests"
 "${TMPDIR:-/tmp}/usage-bar-presentation-tests"
@@ -20,7 +21,7 @@ xcrun swiftc Sources/Models.swift Sources/Usage.swift Tests/UsageParserTests.swi
 xcrun swiftc Sources/Models.swift Sources/Usage.swift Sources/Store.swift Tests/AccountStoreTests.swift \
   -o "${TMPDIR:-/tmp}/usage-bar-account-store-tests"
 "${TMPDIR:-/tmp}/usage-bar-account-store-tests"
-xcrun swiftc Sources/Models.swift Sources/Workspaces.swift Sources/Activity.swift Sources/Presentation.swift Sources/Panel.swift Sources/Render.swift Tests/RenderTests.swift \
+xcrun swiftc Sources/Models.swift Sources/Workspaces.swift Sources/WorkspaceUsage.swift Sources/Usage.swift Sources/Store.swift Sources/Activity.swift Sources/ModelPrices.swift Sources/Presentation.swift Sources/Accounts.swift Sources/AccountSetup.swift Sources/SetupViews.swift Sources/SettingsPanel.swift Sources/Panel.swift Sources/Render.swift Tests/RenderTests.swift \
   -o "${TMPDIR:-/tmp}/usage-bar-render-tests"
 "${TMPDIR:-/tmp}/usage-bar-render-tests"
 xcrun swiftc Sources/Models.swift Sources/Usage.swift Sources/Store.swift Tests/LiveProviderProbe.swift \
@@ -28,7 +29,6 @@ xcrun swiftc Sources/Models.swift Sources/Usage.swift Sources/Store.swift Tests/
 BUILD_DIR="${TMPDIR:-/tmp}/usage-bar-build" INSTALL=0 ./build.sh
 codesign --verify --deep --strict "${TMPDIR:-/tmp}/usage-bar-build/Usage Bar.app"
 file "${TMPDIR:-/tmp}/usage-bar-build/Usage Bar.app/Contents/MacOS/UsageBar" | grep -q arm64
-file "${TMPDIR:-/tmp}/usage-bar-build/Usage Bar.app/Contents/MacOS/UsageBar" | grep -q x86_64
 test -x "${TMPDIR:-/tmp}/usage-bar-build/Usage Bar.app/Contents/Resources/claude-account"
 test -f "${TMPDIR:-/tmp}/usage-bar-build/Usage Bar.app/Contents/Resources/AppIcon.icns"
 test -d "${TMPDIR:-/tmp}/usage-bar-build/Usage Bar.app/Contents/Frameworks/Sparkle.framework"
