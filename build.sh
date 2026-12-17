@@ -17,6 +17,15 @@ mkdir -p "$BUILD/$APP/Contents/MacOS"
 mkdir -p "$BUILD/$APP/Contents/Resources"
 mkdir -p "$BUILD/$APP/Contents/Frameworks"
 cp Info.plist "$BUILD/$APP/Contents/Info.plist"
+# Local builds never auto-check for updates: their build number is lower than any
+# published release, so Sparkle would offer to replace them with an older build.
+# release.sh sets DEV_BUILD=0.
+if [ "${DEV_BUILD:-1}" = "1" ]; then
+  PLIST="$BUILD/$APP/Contents/Info.plist"
+  /usr/libexec/PlistBuddy -c "Set :SUEnableAutomaticChecks false" "$PLIST"
+  DEV_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$PLIST")-dev"
+  /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $DEV_VERSION" "$PLIST"
+fi
 cp assets/claude.png assets/openai.png "$BUILD/$APP/Contents/Resources/"
 cp assets/AppIcon.icns "$BUILD/$APP/Contents/Resources/AppIcon.icns"
 cp bin/claude-account "$BUILD/$APP/Contents/Resources/claude-account"
