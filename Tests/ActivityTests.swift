@@ -352,7 +352,7 @@ struct LegacyIndex: Encodable {
         let workspaces = [
             UsageWorkspace(id: "personal", name: "Personal", profiles: [
                 AccountProfile(id: "workspace:personal:claude", provider: .claude, name: "Personal", homePath: claudeHome.path, usesCurrentHome: false),
-                AccountProfile(id: "workspace:personal:codex", provider: .codex, name: "Personal", homePath: homeCodex.path, usesCurrentHome: false)]),
+                AccountProfile(id: "workspace:personal:codex", provider: .codex, name: "Personal", homePath: homeCodex.path, usesCurrentHome: false)], isActivityFallback: true),
             UsageWorkspace(id: "work", name: "Work", profiles: [
                 AccountProfile(id: "workspace:obvious:codex", provider: .codex, name: "Work", homePath: workCodex.path, usesCurrentHome: false)])
         ]

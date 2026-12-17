@@ -648,6 +648,7 @@ final class ActivityIndex {
     private let roots: [(Provider, URL)]
     private let profiles: [AccountProfile]
     private let attributionStart: Date
+    private let fallbackAccounts: [Provider: String]
     private let codexOwners: [String: String]
     static let defaultURL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".usage-bar/activity-index.bin")
     static let defaultLegacyURL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".usage-bar/activity-index.json")
@@ -669,10 +670,17 @@ final class ActivityIndex {
             return profile.provider == .claude ? [(.claude, base.appendingPathComponent("projects"))]
                 : [(.codex, base.appendingPathComponent("sessions")), (.codex, base.appendingPathComponent("archived_sessions"))]
         }
-        let personalClaude = profiles.first { $0.id == "workspace:personal:claude" }?.homePath
-        attributionStart = personalClaude.flatMap {
+        // The user's chosen fallback group, else the accounts in the providers' default folders.
+        let fallbackGroup = workspaces.first { $0.isActivityFallback }
+        let fallbackProfiles = fallbackGroup?.profiles ?? profiles.filter(\.usesCurrentHome)
+        var fallback: [Provider: String] = [:]
+        for profile in fallbackProfiles where fallback[profile.provider] == nil { fallback[profile.provider] = profile.id }
+        fallbackAccounts = fallback
+        // Before the fallback group's Claude folder existed, its activity can't be told apart by folder.
+        let fallbackClaude = fallbackGroup?.profiles.first { $0.provider == .claude }?.homePath
+        attributionStart = fallbackClaude.flatMap {
             (try? FileManager.default.attributesOfItem(atPath: $0)[.creationDate]) as? Date
-        } ?? Date()
+        } ?? (fallbackGroup == nil ? .distantPast : Date())
         var owners: [String: String] = [:]
         for profile in profiles where profile.provider == .codex {
             guard let path = profile.homePath,
@@ -875,10 +883,6 @@ final class ActivityIndex {
             records = records.filter { !folded.contains($0.id) }
             metadataChanged = true
         }
-        // Personal is the user's chosen fallback for activity without a unique known owner.
-        let fallbackAccounts = Dictionary(uniqueKeysWithValues: profiles.filter {
-            $0.id == "workspace:personal:\($0.provider.rawValue)"
-        }.map { ($0.provider, $0.id) })
         var result = ActivitySnapshot.aggregate(records, folded: cache.folded, now: now, calendar: calendar,
                                                 fallbackAccounts: fallbackAccounts)
         result.issues = issues; result.bytesRead = bytesRead; result.filesRead = filesRead

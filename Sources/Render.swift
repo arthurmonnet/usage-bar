@@ -141,7 +141,8 @@ enum Render {
             if entry.provider == .claude {
                 let weekly = entry.state?.usage?.windows.first { $0.durationMinutes == 10_080 }
                 let value = weekly.map { String(format: "%.0f%%", $0.usedPercent) } ?? "—"
-                text.append(NSAttributedString(string: "\(noSession ? " " : " | ")\(value)\(stale)", attributes: [
+                if !noSession { text.append(separator()) }
+                text.append(NSAttributedString(string: "\(noSession ? " " : "")\(value)\(stale)", attributes: [
                     .font: NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .medium),
                     .foregroundColor: NSColor.black,
                 ]))
@@ -154,6 +155,19 @@ enum Render {
         }
         image.isTemplate = true
         return image
+    }
+
+    /// The hairline between the 5-hour and weekly values: thinner and fainter than a typed "|".
+    private static func separator() -> NSAttributedString {
+        let image = NSImage(size: NSSize(width: 13, height: 11), flipped: false) { _ in
+            NSColor.black.withAlphaComponent(0.35).setFill()
+            NSBezierPath(roundedRect: NSRect(x: 6, y: 0.5, width: 1, height: 10), xRadius: 0.5, yRadius: 0.5).fill()
+            return true
+        }
+        let attachment = NSTextAttachment()
+        attachment.image = image
+        attachment.bounds = NSRect(x: 0, y: -1, width: 13, height: 11)
+        return NSAttributedString(attachment: attachment)
     }
 
     static func gaugeImage(_ percent: Double) -> NSImage {

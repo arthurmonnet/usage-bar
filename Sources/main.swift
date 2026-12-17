@@ -7,7 +7,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSPopo
     let menu = NSMenu()
     let popover = NSPopover()
     let panelModel = PanelModel()
-    let workspaces = WorkspaceStore.workspaces()
+    var workspaces = WorkspaceStore.workspaces()
+    var onboarding: OnboardingWindowController?
     var panelController: NSHostingController<UsagePanel>?
     var panelResizeObserver: NSObjectProtocol?
     private var panelResizeScheduled = false
@@ -38,7 +39,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSPopo
         popover.animates = false
         popover.delegate = self
         panelModel.refresh = { [weak self] in self?.refresh() }
-        panelModel.settings = { [weak self] in self?.showSettings() }
+        panelModel.settings = { [weak self] in self?.openSettings() }
+        panelModel.finishSettings = { [weak self] in self?.finishSettings(save: $0) }
+        panelModel.checkForUpdates = { Updater.shared.checkForUpdates() }
+        panelModel.setUpAgain = { [weak self] in self?.showOnboarding(start: .accounts) }
         panelModel.signIn = { [weak self] in self?.signIn($0) }
         panelModel.quit = { NSApp.terminate(nil) }
         panelModel.layoutChanged = { [weak self] in self?.schedulePanelResize() }
@@ -52,6 +56,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSPopo
         rebuildMenu()
         Updater.shared.start()
         refresh()
+        showOnboardingIfNeeded()
 
         let timer = Timer(timeInterval: 300, repeats: true) { [weak self] _ in self?.refresh() }
         timer.tolerance = 30
@@ -152,47 +157,96 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSPopo
         }
     }
 
-    /// Claude: a Terminal window running `claude auth login` for this account's config folder.
-    /// Antigravity: the app itself, where Google sign-in happens. Then re-checks usage.
+    /// The provider's browser sign-in, watched from the panel row; usage refreshes once it lands.
     func signIn(_ profile: AccountProfile) {
-        popover.performClose(nil)
-        if profile.provider == .antigravity {
-            let open = Process()
-            open.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-            open.arguments = ["-a", "Antigravity"]
-            try? open.run()
-        } else if profile.provider == .claude {
-            guard let claude = WorkspaceUsageClient.binary("claude") else {
-                let alert = NSAlert()
-                alert.messageText = "Claude Code isn't installed"
-                alert.informativeText = "Install Claude Code, then try again."
-                alert.runModal()
-                return
-            }
-            let quote = { (value: String) in "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'" }
-            let configDir = profile.usesCurrentHome ? "" : "CLAUDE_CONFIG_DIR=\(quote(profile.homePath ?? "")) "
-            let script = """
-            #!/bin/sh
-            clear
-            echo "Sign in to the Claude account for \(profile.name.replacingOccurrences(of: "\"", with: ""))."
-            echo "Usage Bar updates by itself once you're signed in."
-            echo
-            \(configDir)\(quote(claude)) auth login
-            """
-            let url = FileManager.default.temporaryDirectory
-                .appendingPathComponent("usage-bar-sign-in-\(UUID().uuidString.prefix(8)).command")
+        guard let home = profile.homePath else { return }
+        let session = panelModel.signingIn[profile.id] ?? SignInSession(provider: profile.provider, home: home)
+        session.onSignedIn = { [weak self] in
+            self?.panelModel.signingIn[profile.id] = nil
+            self?.refresh()
+        }
+        panelModel.signingIn[profile.id] = session
+        session.start()
+        schedulePanelResize()
+    }
+
+    // MARK: - Settings and onboarding
+
+    func openSettings() {
+        // Start from what the panel shows now, saved or detected; other folders found are offered.
+        let setup = AccountSetup(config: WorkspaceStore.config(), detected: WorkspaceStore.detect(),
+                                 menuBarGroup: WorkspaceStore.selected(defaults, in: workspaces))
+        NSApp.activate(ignoringOtherApps: true)
+        panelModel.editing = setup
+        schedulePanelResize()
+    }
+
+    func finishSettings(save: Bool) {
+        guard let setup = panelModel.editing else { return }
+        panelModel.editing = nil
+        if save {
             do {
-                try script.write(to: url, atomically: true, encoding: .utf8)
-                try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: url.path)
-                NSWorkspace.shared.open(url)
+                try setup.apply(defaults: defaults)
+                reloadWorkspaces()
             } catch {
-                NSLog("Usage Bar: could not start sign-in: \(error.localizedDescription)")
-                return
+                errorAlert("Couldn't save settings", error.localizedDescription)
             }
         }
-        for delay in [20.0, 60.0, 180.0] {
-            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in self?.refresh() }
+        schedulePanelResize()
+    }
+
+    /// Reads the saved layout again and re-checks every account.
+    func reloadWorkspaces() {
+        workspaces = WorkspaceStore.workspaces()
+        let profiles = workspaces.flatMap(\.profiles)
+        let initial = UsageCache.initialStates(profiles)
+        usage = Dictionary(uniqueKeysWithValues: profiles.map { ($0.id, usage[$0.id] ?? initial[$0.id]) }
+            .compactMap { id, state in state.map { (id, $0) } })
+        activityQueue.async { [weak self] in
+            self?.activityIndex = nil
+            DispatchQueue.main.async { self?.refreshActivity(force: true) }
         }
+        updateStatusButton()
+        rebuildMenu()
+        refresh()
+    }
+
+    private static let onboardingKey = "did-show-onboarding"
+
+    /// First launch on a Mac without a saved layout.
+    func showOnboardingIfNeeded() {
+        guard WorkspaceStore.load() == nil, !defaults.bool(forKey: Self.onboardingKey),
+              ProcessInfo.processInfo.environment["DEBUG_SHOOT"] != "1",
+              !CommandLine.arguments.contains("--capture-live") else { return }
+        showOnboarding(start: .welcome)
+    }
+
+    func showOnboarding(start: OnboardingView.Step) {
+        popover.performClose(nil)
+        if let onboarding { onboarding.show(); return }
+        defaults.set(true, forKey: Self.onboardingKey)
+        let setup = AccountSetup(config: start == .welcome ? nil : WorkspaceStore.load(),
+                                 detected: WorkspaceStore.detect(),
+                                 menuBarGroup: WorkspaceStore.selected(defaults, in: workspaces))
+        var preview: [String: String] = [:]
+        for profile in workspaces.flatMap(\.profiles) {
+            guard let home = profile.homePath, let usage = usage[profile.id]?.usage else { continue }
+            let windows = UsagePresentation.windows(usage, provider: profile.provider)
+            preview["\(profile.provider.rawValue):\(home)"] = windows
+                .map { String(format: "%.0f%%", $0.usedPercent) }.joined(separator: " | ")
+        }
+        let controller = OnboardingWindowController(setup: setup, preview: preview, start: start) { [weak self] applied in
+            guard let self else { return }
+            if applied {
+                do { try setup.apply(defaults: self.defaults) } catch {
+                    self.errorAlert("Couldn't save your accounts", error.localizedDescription)
+                }
+                self.reloadWorkspaces()
+            }
+            DispatchQueue.main.async { self.onboarding = nil }
+        }
+        onboarding = controller
+        controller.show()
     }
 
     func fallback(_ id: String, _ reason: String) -> UsageState {
@@ -372,7 +426,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSPopo
             guard let self, self.popover.isShown else { return event }
             // Preserve panel controls and let the status button handle its own toggle.
             if event.window !== self.panelController?.view.window,
-               event.window !== self.statusItem.button?.window {
+               event.window !== self.statusItem.button?.window,
+               NSApp.modalWindow == nil, !(event.window is NSPanel) {
                 self.popover.performClose(nil)
             }
             return event
@@ -387,6 +442,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSPopo
     }
 
     func popoverWillClose(_ notification: Notification) {
+        // Settings save as the panel closes, like System Settings; Cancel is the way out.
+        if panelModel.editing != nil { finishSettings(save: true) }
         stopWatchingOutsideClicks()
         if let observer = panelResizeObserver {
             NotificationCenter.default.removeObserver(observer)
