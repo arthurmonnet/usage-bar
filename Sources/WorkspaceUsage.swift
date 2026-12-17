@@ -75,8 +75,8 @@ private final class QuotaProbe {
 }
 
 enum WorkspaceUsageClient {
-    static let claudeSignInRequired = "Sign in to Claude Code to see usage"
-    static let antigravitySignInRequired = "Sign in with Google in Antigravity to see usage"
+    static let claudeSignInRequired = SignInReason.claude
+    static let antigravitySignInRequired = SignInReason.antigravity
 
     static func binary(_ name: String) -> String? {
         if let existing = AccountStore.executable(name) { return existing }

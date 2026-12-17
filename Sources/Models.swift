@@ -68,6 +68,12 @@ struct ProviderUsage: Codable, Equatable {
     var resetCredits: Int? = nil
 }
 
+/// Failure reasons that mean the account is signed out, not temporarily unreachable.
+enum SignInReason {
+    static let claude = "Sign in to Claude Code to see usage"
+    static let antigravity = "Sign in with Google in Antigravity to see usage"
+}
+
 enum UsageState {
     case fresh(ProviderUsage)
     case stale(ProviderUsage, String)

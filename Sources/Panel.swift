@@ -20,6 +20,7 @@ final class PanelModel: ObservableObject {
     }
     var refresh: () -> Void = {}
     var settings: () -> Void = {}
+    var signIn: (AccountProfile) -> Void = { _ in }
     var quit: () -> Void = {}
     var layoutChanged: () -> Void = {}
 }
@@ -165,6 +166,7 @@ struct UsagePanel: View {
                 Text(note).font(.system(size: 12)).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            signInButton(entry, size: 12)
         }
     }
 
@@ -229,6 +231,7 @@ struct UsagePanel: View {
                 Text(note).font(.system(size: 11)).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            signInButton(entry, size: 11)
             if !extra.isEmpty {
                 Button {
                     if expanded { expandedExtraLimits.remove(entry.id) }
@@ -432,7 +435,26 @@ struct UsagePanel: View {
             .help(label).accessibilityLabel(label)
     }
 
+    @ViewBuilder
+    private func signInButton(_ entry: PanelEntry, size: CGFloat) -> some View {
+        if UsagePresentation.needsSignIn(entry.state) {
+            HStack(spacing: 6) {
+                Text("Signed out").foregroundStyle(.secondary)
+                Button(entry.profile.provider == .claude ? "Sign in…" : "Open Antigravity…") {
+                    model.signIn(entry.profile)
+                }
+                .buttonStyle(.link)
+                .fontWeight(.medium)
+            }
+            .font(.system(size: size))
+            .help(entry.profile.provider == .claude
+                  ? "Opens Terminal to sign in to the \(entry.profile.name) Claude account"
+                  : "Opens Antigravity so you can sign in with Google")
+        }
+    }
+
     private func statusNote(_ state: UsageState?, empty: Bool) -> String? {
+        if UsagePresentation.needsSignIn(state) { return nil }
         switch state {
         case .stale(_, let reason): return "Cached usage · \(reason)"
         case .unavailable(let reason): return reason

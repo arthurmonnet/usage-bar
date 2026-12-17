@@ -21,6 +21,15 @@ enum UsagePresentation {
         return !usage.windows.contains { $0.durationMinutes == 300 }
     }
 
+    static let claudeSignInRequired = SignInReason.claude
+    static let antigravitySignInRequired = SignInReason.antigravity
+
+    /// A signed-out account, as opposed to a temporary failure.
+    static func needsSignIn(_ state: UsageState?) -> Bool {
+        guard case .unavailable(let reason) = state else { return false }
+        return reason == claudeSignInRequired || reason == antigravitySignInRequired
+    }
+
     static func isGeminiWindow(_ window: UsageWindow) -> Bool {
         window.label.hasPrefix("Gemini Models · ")
     }

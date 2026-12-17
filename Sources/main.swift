@@ -39,6 +39,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSPopo
         popover.delegate = self
         panelModel.refresh = { [weak self] in self?.refresh() }
         panelModel.settings = { [weak self] in self?.showSettings() }
+        panelModel.signIn = { [weak self] in self?.signIn($0) }
         panelModel.quit = { NSApp.terminate(nil) }
         panelModel.layoutChanged = { [weak self] in self?.schedulePanelResize() }
         menu.delegate = self
@@ -146,6 +147,49 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSPopo
                 self.schedulePanelResize()
                 self.captureLivePanelIfRequested()
             }
+        }
+    }
+
+    /// Claude: a Terminal window running `claude auth login` for this account's config folder.
+    /// Antigravity: the app itself, where Google sign-in happens. Then re-checks usage.
+    func signIn(_ profile: AccountProfile) {
+        popover.performClose(nil)
+        if profile.provider == .antigravity {
+            let open = Process()
+            open.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+            open.arguments = ["-a", "Antigravity"]
+            try? open.run()
+        } else if profile.provider == .claude {
+            guard let claude = WorkspaceUsageClient.binary("claude") else {
+                let alert = NSAlert()
+                alert.messageText = "Claude Code isn't installed"
+                alert.informativeText = "Install Claude Code, then try again."
+                alert.runModal()
+                return
+            }
+            let quote = { (value: String) in "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'" }
+            let configDir = profile.usesCurrentHome ? "" : "CLAUDE_CONFIG_DIR=\(quote(profile.homePath ?? "")) "
+            let script = """
+            #!/bin/sh
+            clear
+            echo "Sign in to the Claude account for \(profile.name.replacingOccurrences(of: "\"", with: ""))."
+            echo "Usage Bar updates by itself once you're signed in."
+            echo
+            \(configDir)\(quote(claude)) auth login
+            """
+            let url = FileManager.default.temporaryDirectory
+                .appendingPathComponent("usage-bar-sign-in-\(UUID().uuidString.prefix(8)).command")
+            do {
+                try script.write(to: url, atomically: true, encoding: .utf8)
+                try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: url.path)
+                NSWorkspace.shared.open(url)
+            } catch {
+                NSLog("Usage Bar: could not start sign-in: \(error.localizedDescription)")
+                return
+            }
+        }
+        for delay in [20.0, 60.0, 180.0] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in self?.refresh() }
         }
     }
 
