@@ -58,7 +58,7 @@ enum WorkspaceStore {
 
     // MARK: - Discovery
 
-    /// Finds `~/.claude*` and `~/.codex*` homes, plus custom homes declared in T3 Code.
+    /// Finds `~/.claude*` and `~/.codex*` homes.
     static func detect(home: URL = FileManager.default.homeDirectoryForCurrentUser) -> [DetectedAccount] {
         let fm = FileManager.default
         var found: [String: DetectedAccount] = [:]
@@ -81,7 +81,6 @@ enum WorkspaceStore {
                 add(provider, home.appendingPathComponent(name).path, nil)
             }
         }
-        for (provider, path, label) in t3Instances(home: home) { add(provider, path, label) }
         return order.compactMap { found[$0] }
     }
 
@@ -103,34 +102,6 @@ enum WorkspaceStore {
         return suffix.split(separator: "-").map { $0.prefix(1).uppercased() + $0.dropFirst() }.joined(separator: " ")
     }
 
-    /// T3 Code provider instances with an explicit home folder. Read-only.
-    static func t3Instances(home: URL) -> [(Provider, String, String?)] {
-        let settings = home.appendingPathComponent(".t3/userdata/settings.json")
-        guard let data = try? Data(contentsOf: settings),
-              let document = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let instances = document["providerInstances"] as? [String: [String: Any]] else { return [] }
-        return instances.keys.sorted().compactMap { key in
-            let instance = instances[key] ?? [:]
-            let provider: Provider
-            switch instance["driver"] as? String {
-            case "claudeAgent": provider = .claude
-            case "codex": provider = .codex
-            default: return nil
-            }
-            let config = instance["config"] as? [String: Any]
-            let path = (config?["homePath"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            let resolved = path.isEmpty ? home.appendingPathComponent(".\(provider.rawValue)").path : path
-            return (provider, resolved, (instance["displayName"] as? String).flatMap { workspaceLabel($0, provider: provider) })
-        }
-    }
-
-    /// "Claude Personal" → "Personal". Returns nil when nothing is left.
-    static func workspaceLabel(_ displayName: String, provider: Provider) -> String? {
-        let words = displayName.split(separator: " ").filter {
-            !["claude", "codex", "code", "openai", "chatgpt"].contains($0.lowercased())
-        }
-        return words.isEmpty ? nil : words.joined(separator: " ")
-    }
 
     /// One workspace per label, at most one account per provider in each.
     static func defaultConfig(_ detected: [DetectedAccount]) -> WorkspaceConfig {

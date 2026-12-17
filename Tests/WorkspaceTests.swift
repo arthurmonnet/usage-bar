@@ -24,21 +24,20 @@ import Foundation
                 "Standard homes form one Default workspace; unrelated or empty folders are ignored")
         require(workspaces[0].profiles.allSatisfy(\.usesCurrentHome), "Standard homes use the default keychain namespace")
 
-        // Extra homes are grouped by suffix, and T3 display names win over suffixes.
+        // Extra homes are grouped by suffix. Settings of other apps are never read.
         try make(".claude-work", marker: "projects")
         try make(".codex-work", marker: "sessions")
-        let custom = temp.appendingPathComponent("custom-side")
+        let custom = temp.appendingPathComponent(".claude-work")
         try make("custom-side", marker: "projects")
         let settings = temp.appendingPathComponent(".t3/userdata")
         try fm.createDirectory(at: settings, withIntermediateDirectories: true)
         try JSONSerialization.data(withJSONObject: ["providerInstances": [
-            "claude_side": ["driver": "claudeAgent", "displayName": "Claude Side Project", "config": ["homePath": custom.path]],
-            "cursor": ["driver": "cursor"]
+            "claude_side": ["driver": "claudeAgent", "displayName": "Claude Side Project", "config": ["homePath": temp.appendingPathComponent("custom-side").path]]
         ]]).write(to: settings.appendingPathComponent("settings.json"))
         workspaces = WorkspaceStore.workspaces(home: temp)
-        require(workspaces.map(\.name) == ["Default", "Side Project", "Work"], "Group homes by label, Default first")
-        let side = workspaces[1].profiles[0]
-        require(side.homePath == custom.standardizedFileURL.path && !side.usesCurrentHome, "Use T3's explicit home folder")
+        require(workspaces.map(\.name) == ["Default", "Work"], "Group homes by suffix, Default first; ignore other apps' settings")
+        let side = workspaces[1].profiles.first { $0.provider == .claude }!
+        require(side.homePath == custom.standardizedFileURL.path && !side.usesCurrentHome, "A suffixed home has its own configuration")
         let customEnvironment = WorkspaceUsageClient.environment(side)
         let defaultEnvironment = WorkspaceUsageClient.environment(workspaces[0].profiles[0])
         require(defaultEnvironment["CLAUDE_CONFIG_DIR"] == nil, "Do not hash the default Claude directory into a different credential service")

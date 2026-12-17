@@ -518,9 +518,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSPopo
         workspaceMenu.submenu = choices
         menu.addItem(workspaceMenu)
         menu.addItem(.separator())
-        let connections = NSMenuItem(title: "Connections from T3 Code", action: nil, keyEquivalent: "")
-        connections.isEnabled = false
-        menu.addItem(connections)
         let refreshItem = NSMenuItem(title: refreshing ? "Refreshing…" : "Refresh all",
                                      action: #selector(refreshNow), keyEquivalent: "r")
         refreshItem.target = self
