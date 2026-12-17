@@ -165,24 +165,43 @@ import Foundation
             lines.append(10)
         }
         try lines.write(to: archive.appendingPathComponent("session.jsonl"))
-        let cacheURL = temp.appendingPathComponent("index.json")
+        let cacheURL = temp.appendingPathComponent("index.bin")
         let index = ActivityIndex(cacheURL: cacheURL, workspaces: workspaces)
         let read = index.scan(now: now.addingTimeInterval(1)).window(.day)
         require(read.total(accountID: personalID).tokens == 320, "Attribute archived Codex logs using owner identity")
+        // A file entry of the version 1 JSON index, as written for this transcript.
+        let archived = (FileManager.default.enumerator(at: archive, includingPropertiesForKeys: nil)?.allObjects as! [URL])
+            .first { $0.pathExtension == "jsonl" }!
+        func legacyEntry(keepOwner: Bool, ownerChecked: Bool?) throws -> [String: Any] {
+            let data = try Data(contentsOf: archived)
+            var state = ActivityParserState(), records: [ActivityRecord] = []
+            for line in data.split(separator: 10) {
+                records += ActivityParser.parse(Data(line), provider: .codex, state: &state, fallbackID: "legacy")
+            }
+            if !keepOwner { state.ownerAccountID = nil }
+            let attributes = try FileManager.default.attributesOfItem(atPath: archived.path)
+            var entry: [String: Any] = [
+                "inode": (attributes[.systemFileNumber] as! NSNumber).uint64Value, "offset": data.count, "size": data.count,
+                "modified": (attributes[.modificationDate] as! Date).timeIntervalSince1970, "indexedSince": 0,
+                "guardBytes": data.suffix(64).base64EncodedString(), "modelMetadataVersion": 1,
+                "state": try JSONSerialization.jsonObject(with: JSONEncoder().encode(state)),
+                "records": try JSONSerialization.jsonObject(with: JSONEncoder().encode(records))]
+            if let ownerChecked { entry["ownerChecked"] = ownerChecked }
+            return entry
+        }
+        func migrate(_ files: [String: [String: Any]], to name: String) throws -> URL {
+            let legacyURL = temp.appendingPathComponent(name + ".json")
+            try JSONSerialization.data(withJSONObject: ["version": 1, "files": files]).write(to: legacyURL)
+            _ = ActivityIndex(cacheURL: temp.appendingPathComponent(name + ".bin"), legacyURL: legacyURL, workspaces: workspaces)
+                .scan(now: now.addingTimeInterval(1))
+            return temp.appendingPathComponent(name + ".bin")
+        }
         // Before account attribution existed, a session could be cached and then archived.
         // Its deleted original and its identified archive must still count as one owned response.
-        var legacyCache = try JSONSerialization.jsonObject(with: Data(contentsOf: cacheURL)) as! [String: Any]
-        var legacyFiles = legacyCache["files"] as! [String: [String: Any]]
-        let archiveKey = legacyFiles.keys.first { $0.hasSuffix("/archived_sessions/session.jsonl") }!
-        var legacyCopy = legacyFiles[archiveKey]!
-        var legacyState = legacyCopy["state"] as! [String: Any]
-        legacyState.removeValue(forKey: "ownerAccountID")
-        legacyCopy["state"] = legacyState
-        legacyCopy["ownerChecked"] = true
-        legacyFiles[codexHome.appendingPathComponent("sessions/deleted-original.jsonl").path] = legacyCopy
-        legacyCache["files"] = legacyFiles
-        try JSONSerialization.data(withJSONObject: legacyCache).write(to: cacheURL)
-        let recoveredArchive = ActivityIndex(cacheURL: cacheURL, workspaces: workspaces).scan(now: now.addingTimeInterval(1))
+        let deletedOriginal = codexHome.appendingPathComponent("sessions/deleted-original.jsonl").path
+        let recoveredURL = try migrate([archived.path: try legacyEntry(keepOwner: true, ownerChecked: true),
+                                        deletedOriginal: try legacyEntry(keepOwner: false, ownerChecked: true)], to: "recovered")
+        let recoveredArchive = ActivityIndex(cacheURL: recoveredURL, workspaces: workspaces).scan(now: now.addingTimeInterval(1))
         for period in ActivityPeriod.allCases {
             let recoveredWindow = recoveredArchive.window(period)
             require(recoveredWindow.total(accountID: personalID).tokens == 320
@@ -191,22 +210,13 @@ import Foundation
         }
 
         // Simulate the previous cache schema, which did not retain an owner field.
-        var saved = try JSONSerialization.jsonObject(with: Data(contentsOf: cacheURL)) as! [String: Any]
-        var files = saved["files"] as! [String: [String: Any]]
-        let key = archiveKey
-        var file = files[key]!
-        var state = file["state"] as! [String: Any]
-        state.removeValue(forKey: "ownerAccountID")
-        file["state"] = state
-        file.removeValue(forKey: "ownerChecked")
-        files[key] = file
-        saved["files"] = files
-        try JSONSerialization.data(withJSONObject: saved).write(to: cacheURL)
-        let warm = ActivityIndex(cacheURL: cacheURL, workspaces: workspaces).scan(now: now.addingTimeInterval(2))
+        let ownerlessURL = try migrate([archived.path: try legacyEntry(keepOwner: false, ownerChecked: nil),
+                                        deletedOriginal: try legacyEntry(keepOwner: false, ownerChecked: true)], to: "ownerless")
+        let warm = ActivityIndex(cacheURL: ownerlessURL, workspaces: workspaces).scan(now: now.addingTimeInterval(2))
         require(warm.bytesRead == 0 && warm.window(.day).total(accountID: personalID).tokens == 320,
                 "Account attribution survives a warm restart")
-        try FileManager.default.removeItem(at: archive.appendingPathComponent("session.jsonl"))
-        let missing = ActivityIndex(cacheURL: cacheURL, workspaces: workspaces).scan(now: now.addingTimeInterval(3))
+        try FileManager.default.removeItem(at: archived)
+        let missing = ActivityIndex(cacheURL: ownerlessURL, workspaces: workspaces).scan(now: now.addingTimeInterval(3))
         require(missing.window(.day).total(accountID: personalID).tokens == 320,
                 "Retain attributed consumption after an archived transcript disappears")
         print("Workspace tests passed")

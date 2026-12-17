@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 // Only token metadata is retained. Prompts, responses and credentials never enter this index.
@@ -62,7 +63,20 @@ struct ActivityTotal {
 enum ActivityPricing {
     private static let ultrafastPromotionEnd = ISO8601DateFormatter().date(from: "2027-03-01T00:00:00-08:00")!
 
-    static func cost(_ r: ActivityRecord, asOf: Date = Date()) -> Double? {
+    static let haikuLongContext: Int64 = 100_000
+    static let openAILongContext: Int64 = 272_000
+    /// Per-request context sizes at which a bundled rate changes. Folded history keeps each response's tier.
+    static let contextThresholds = [haikuLongContext, openAILongContext]
+
+    static func contextTier(_ r: ActivityRecord) -> UInt8 {
+        let context = r.input + r.cached + r.write + r.writeLong
+        return UInt8(contextThresholds.filter { context > $0 }.count)
+    }
+
+    /// `tier` prices a folded total, whose summed tokens span many requests, at its requests' context tier.
+    static func cost(_ r: ActivityRecord, asOf: Date = Date(), tier: UInt8? = nil) -> Double? {
+        let context = tier.map { $0 == 0 ? 0 : contextThresholds[min(Int($0), contextThresholds.count) - 1] + 1 }
+            ?? r.input + r.cached + r.write + r.writeLong
         let model = r.model.lowercased().components(separatedBy: "[")[0]
             .replacingOccurrences(of: "-[0-9]{8}$", with: "", options: .regularExpression)
         var rates: (Double, Double, Double, Double, Double)?
@@ -70,7 +84,7 @@ enum ActivityPricing {
         case "claude-opus-5-5": rates = (4, 20, 0.2, 5, 8)
         case "claude-sonnet-5-5": rates = (2, 10, 0.1, 2.5, 4)
         case "claude-haiku-5-5":
-            rates = r.input + r.cached + r.write + r.writeLong > 100_000
+            rates = context > haikuLongContext
                 ? (0.5, 2.5, 0.05, 0.625, 1) : (0.1, 0.5, 0.01, 0.125, 0.2)
         case "claude-fable-5", "claude-mythos-5":
             rates = (10, 50, 1, 12.5, 20)
@@ -104,7 +118,7 @@ enum ActivityPricing {
             multiplier *= promotionalRate ? 3 : 6
         }
         let longContext = r.provider == .codex && model != "gpt-5.3-codex"
-            && r.input + r.cached + r.write + r.writeLong > 272_000
+            && context > openAILongContext
         let inputMultiple = longContext ? 2.0 : 1.0
         let outputMultiple = longContext ? 1.5 : 1.0
         let result = (Double(r.input) * rate.0 + Double(r.cached) * rate.2
@@ -210,9 +224,25 @@ struct ActivitySnapshot {
                               calendar: calendar, buckets: buckets, hasEarlierPeriod: previous >= earliest)
     }
 
-    static func aggregate(_ records: [ActivityRecord], now: Date, calendar: Calendar = .current,
+    static func aggregate(_ records: [ActivityRecord], folded: [ActivityFoldedKey: ActivityTokens] = [:],
+                          now: Date, calendar: Calendar = .current,
                           fallbackAccounts: [Provider: String] = [:]) -> ActivitySnapshot {
         var result = ActivitySnapshot(now: now, calendar: calendar)
+        func add(_ record: ActivityRecord, owner: String?, cost: Double?) {
+            let value = ActivityTotal(tokens: record.tokens, cost: cost ?? 0,
+                unpricedTokens: cost == nil ? record.tokens : 0,
+                unknownModels: cost == nil ? [record.model] : [])
+            let date = Date(timeIntervalSince1970: record.timestamp)
+            let day = calendar.startOfDay(for: date)
+            let hour = day.addingTimeInterval(floor(date.timeIntervalSince(day) / 3600) * 3600)
+            result.hours[hour, default: ActivityBucket(start: hour)]
+                .providers[record.provider, default: ActivityTotal()].add(value)
+            if let account = owner ?? fallbackAccounts[record.provider] {
+                result.hours[hour]!.accounts[account, default: ActivityTotal()].add(value)
+            } else {
+                result.hours[hour]!.unassigned.add(value)
+            }
+        }
         var seen = Set<String>()
         // A legacy anonymous copy carries no evidence against an identified copy.
         // Only conflicting known identities make a response unassigned.
@@ -224,24 +254,41 @@ struct ActivitySnapshot {
         let earliest = historyStart(now: now, calendar: calendar).timeIntervalSince1970
         for record in records where record.timestamp >= earliest && record.timestamp <= now.timeIntervalSince1970 {
             guard seen.insert(record.id).inserted else { continue }
-            let cost = ActivityPricing.cost(record, asOf: now)
-            let value = ActivityTotal(tokens: record.tokens, cost: cost ?? 0,
-                unpricedTokens: cost == nil ? record.tokens : 0,
-                unknownModels: cost == nil ? [record.model] : [])
-            let date = Date(timeIntervalSince1970: record.timestamp)
-            let day = calendar.startOfDay(for: date)
-            let hour = day.addingTimeInterval(floor(date.timeIntervalSince(day) / 3600) * 3600)
-            result.hours[hour, default: ActivityBucket(start: hour)]
-                .providers[record.provider, default: ActivityTotal()].add(value)
-            if let knownOwners = owners[record.id], knownOwners.count == 1, let account = knownOwners.first {
-                result.hours[hour]!.accounts[account, default: ActivityTotal()].add(value)
-            } else if let account = fallbackAccounts[record.provider] {
-                result.hours[hour]!.accounts[account, default: ActivityTotal()].add(value)
-            } else {
-                result.hours[hour]!.unassigned.add(value)
-            }
+            let known = owners[record.id]
+            add(record, owner: known?.count == 1 ? known!.first : nil, cost: ActivityPricing.cost(record, asOf: now))
+        }
+        // Folded totals are already deduplicated. Their slots never straddle a local hour,
+        // so they land in the same buckets as the responses they replace.
+        for (key, tokens) in folded {
+            let timestamp = Double(key.slot) * ActivityFoldedKey.slotLength
+            guard timestamp >= earliest && timestamp <= now.timeIntervalSince1970 else { continue }
+            let record = ActivityRecord(id: "", timestamp: timestamp, provider: key.provider, model: key.model,
+                input: tokens.input, cached: tokens.cached, write: tokens.write, writeLong: tokens.writeLong,
+                output: tokens.output, speed: key.speed, geo: key.geo)
+            add(record, owner: key.owner, cost: ActivityPricing.cost(record, asOf: now, tier: key.tier))
         }
         return result
+    }
+}
+
+/// Responses older than `ActivityIndex.defaultFoldAge` are summed per UTC 15-minute slot.
+/// Every time zone offset is a multiple of 15 minutes, so a slot never crosses a local hour or midnight.
+struct ActivityFoldedKey: Hashable {
+    static let slotLength: Double = 900
+    var slot: Int32
+    var provider: Provider
+    var model: String
+    var speed: String
+    var geo: String
+    var tier: UInt8
+    /// The response's unique known account when it was folded; nil uses the provider's fallback.
+    var owner: String?
+}
+
+struct ActivityTokens: Equatable {
+    var input: Int64 = 0, cached: Int64 = 0, write: Int64 = 0, writeLong: Int64 = 0, output: Int64 = 0
+    mutating func add(_ r: ActivityRecord) {
+        input += r.input; cached += r.cached; write += r.write; writeLong += r.writeLong; output += r.output
     }
 }
 
@@ -356,35 +403,252 @@ enum ActivityParser {
     }
 }
 
-private struct ActivityFile: Codable {
+private struct ActivityFile {
     var inode: UInt64 = 0
     var offset: UInt64 = 0
     var size: UInt64 = 0
     var modified: Double = 0
     var indexedSince: Double?
-    var guardBytes: Data = Data()
+    /// Digest of the bytes just before `offset`, to detect a replaced or rewritten log.
+    var guardLength = 0
+    var guardDigest: UInt64 = 0
     var state = ActivityParserState()
+    /// Responses newer than the fold age. Older ones live in `ActivityCache.folded`.
     var records: [ActivityRecord] = []
     var ownerChecked: Bool?
     var profileID: String?
     var modelMetadataVersion: Int?
 }
-private struct ActivityCache: Codable {
-    var version = 1
+
+private struct ActivityCache {
     var files: [String: ActivityFile] = [:]
+    var folded: [ActivityFoldedKey: ActivityTokens] = [:]
+    /// Response-ID digest → UTC day, so later copies of a folded response are not counted again.
+    var foldedKeys: [UInt64: Int32] = [:]
+}
+
+/// The JSON index written before folding (version 1). Read once to migrate, then removed.
+private struct LegacyActivityCache: Decodable {
+    struct File: Decodable {
+        var inode: UInt64 = 0
+        var offset: UInt64 = 0
+        var size: UInt64 = 0
+        var modified: Double = 0
+        var indexedSince: Double?
+        var guardBytes = Data()
+        var state = ActivityParserState()
+        var records: [ActivityRecord] = []
+        var ownerChecked: Bool?
+        var profileID: String?
+        var modelMetadataVersion: Int?
+    }
+    var version: Int
+    var files: [String: File]
+}
+
+enum ActivityDigest {
+    /// Stable across launches, unlike `Hasher`. 64 bits keep collisions negligible at this scale.
+    static func of<D: DataProtocol>(_ data: D) -> UInt64 {
+        SHA256.hash(data: data).withUnsafeBytes { $0.loadUnaligned(as: UInt64.self) }
+    }
+    static func of(id: String) -> UInt64 { of(Data(id.utf8)) }
+}
+
+/// Compact binary index: a string table, then fixed-width little-endian fields.
+private enum ActivityStore {
+    static let magic = Data("UBAI".utf8)
+    static let version: UInt32 = 2
+    struct Malformed: Error {}
+
+    struct Writer {
+        var body = Data()
+        var strings: [String] = []
+        var stringIndex: [String: UInt32] = [:]
+        mutating func int<T: FixedWidthInteger>(_ value: T) { withUnsafeBytes(of: value.littleEndian) { body.append(contentsOf: $0) } }
+        mutating func double(_ value: Double) { int(value.bitPattern) }
+        mutating func bool(_ value: Bool) { int(UInt8(value ? 1 : 0)) }
+        mutating func string(_ value: String) {
+            if let index = stringIndex[value] { int(index); return }
+            let index = UInt32(strings.count)
+            strings.append(value); stringIndex[value] = index; int(index)
+        }
+        mutating func optional<T>(_ value: T?, _ write: (inout Writer, T) -> Void) {
+            bool(value != nil)
+            if let value { write(&self, value) }
+        }
+        func finish() -> Data {
+            var header = Writer()
+            header.body.append(magic); header.int(version); header.int(UInt32(strings.count))
+            for value in strings {
+                let bytes = Data(value.utf8)
+                header.int(UInt32(bytes.count)); header.body.append(bytes)
+            }
+            return header.body + body
+        }
+    }
+
+    struct Reader {
+        let data: Data
+        var position: Int
+        var strings: [String] = []
+        init(_ data: Data) throws {
+            self.data = data; position = data.startIndex
+            guard data.count >= 8, data.prefix(4) == magic else { throw Malformed() }
+            position += 4
+            guard try int(UInt32.self) == version else { throw Malformed() }
+            let count = Int(try int(UInt32.self))
+            strings.reserveCapacity(count)
+            for _ in 0..<count {
+                let length = Int(try int(UInt32.self))
+                guard length <= data.endIndex - position,
+                      let value = String(data: data[position..<position + length], encoding: .utf8) else { throw Malformed() }
+                strings.append(value); position += length
+            }
+        }
+        mutating func int<T: FixedWidthInteger>(_: T.Type) throws -> T {
+            let size = MemoryLayout<T>.size
+            guard size <= data.endIndex - position else { throw Malformed() }
+            let value = data.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: position - data.startIndex, as: T.self) }
+            position += size
+            return T(littleEndian: value)
+        }
+        mutating func double() throws -> Double { Double(bitPattern: try int(UInt64.self)) }
+        mutating func bool() throws -> Bool { try int(UInt8.self) != 0 }
+        mutating func string() throws -> String {
+            let index = Int(try int(UInt32.self))
+            guard index < strings.count else { throw Malformed() }
+            return strings[index]
+        }
+        mutating func optional<T>(_ read: (inout Reader) throws -> T) throws -> T? {
+            try bool() ? try read(&self) : nil
+        }
+        mutating func provider() throws -> Provider {
+            guard let value = Provider(rawValue: try string()) else { throw Malformed() }
+            return value
+        }
+    }
+
+    static func encode(_ cache: ActivityCache) -> Data {
+        var w = Writer()
+        w.int(UInt32(cache.files.count))
+        for (key, file) in cache.files.sorted(by: { $0.key < $1.key }) {
+            w.string(key)
+            w.int(file.inode); w.int(file.offset); w.int(file.size); w.double(file.modified)
+            w.optional(file.indexedSince) { $0.double($1) }
+            w.int(UInt8(file.guardLength)); w.int(file.guardDigest)
+            let state = file.state
+            w.string(state.model); w.string(state.speed)
+            w.optional(state.lastCumulative) { $0.int($1) }
+            w.optional(state.lastLegacySignature) { $0.string($1) }
+            w.bool(state.pendingCanonical); w.bool(state.sawMeta)
+            w.optional(state.forkAnchor) { $0.double($1) }
+            w.optional(state.ownerAccountID) { $0.string($1) }
+            w.optional(file.ownerChecked) { $0.bool($1) }
+            w.optional(file.profileID) { $0.string($1) }
+            w.optional(file.modelMetadataVersion) { $0.int(Int64($1)) }
+            w.int(UInt32(file.records.count))
+            for r in file.records {
+                w.string(r.id); w.double(r.timestamp); w.string(r.provider.rawValue); w.string(r.model)
+                w.int(r.input); w.int(r.cached); w.int(r.write); w.int(r.writeLong); w.int(r.output)
+                w.string(r.speed); w.string(r.geo)
+            }
+        }
+        w.int(UInt32(cache.folded.count))
+        for (key, tokens) in cache.folded {
+            w.int(key.slot); w.string(key.provider.rawValue); w.string(key.model); w.string(key.speed)
+            w.string(key.geo); w.int(key.tier); w.optional(key.owner) { $0.string($1) }
+            w.int(tokens.input); w.int(tokens.cached); w.int(tokens.write); w.int(tokens.writeLong); w.int(tokens.output)
+        }
+        w.int(UInt32(cache.foldedKeys.count))
+        for (digest, day) in cache.foldedKeys { w.int(digest); w.int(day) }
+        return w.finish()
+    }
+
+    static func decode(_ data: Data) throws -> ActivityCache {
+        var r = try Reader(data)
+        var cache = ActivityCache()
+        let fileCount = Int(try r.int(UInt32.self))
+        cache.files.reserveCapacity(fileCount)
+        for _ in 0..<fileCount {
+            let key = try r.string()
+            var file = ActivityFile()
+            file.inode = try r.int(UInt64.self); file.offset = try r.int(UInt64.self)
+            file.size = try r.int(UInt64.self); file.modified = try r.double()
+            file.indexedSince = try r.optional { try $0.double() }
+            file.guardLength = Int(try r.int(UInt8.self)); file.guardDigest = try r.int(UInt64.self)
+            file.state.model = try r.string(); file.state.speed = try r.string()
+            file.state.lastCumulative = try r.optional { try $0.int(Int64.self) }
+            file.state.lastLegacySignature = try r.optional { try $0.string() }
+            file.state.pendingCanonical = try r.bool(); file.state.sawMeta = try r.bool()
+            file.state.forkAnchor = try r.optional { try $0.double() }
+            file.state.ownerAccountID = try r.optional { try $0.string() }
+            file.ownerChecked = try r.optional { try $0.bool() }
+            file.profileID = try r.optional { try $0.string() }
+            file.modelMetadataVersion = try r.optional { Int(try $0.int(Int64.self)) }
+            let recordCount = Int(try r.int(UInt32.self))
+            file.records.reserveCapacity(recordCount)
+            for _ in 0..<recordCount {
+                let id = try r.string(), timestamp = try r.double(), provider = try r.provider(), model = try r.string()
+                let input = try r.int(Int64.self), cached = try r.int(Int64.self), write = try r.int(Int64.self)
+                let writeLong = try r.int(Int64.self), output = try r.int(Int64.self)
+                file.records.append(ActivityRecord(id: id, timestamp: timestamp, provider: provider, model: model,
+                    input: input, cached: cached, write: write, writeLong: writeLong, output: output,
+                    speed: try r.string(), geo: try r.string()))
+            }
+            cache.files[key] = file
+        }
+        let foldedCount = Int(try r.int(UInt32.self))
+        cache.folded.reserveCapacity(foldedCount)
+        for _ in 0..<foldedCount {
+            let key = ActivityFoldedKey(slot: try r.int(Int32.self), provider: try r.provider(), model: try r.string(),
+                speed: try r.string(), geo: try r.string(), tier: try r.int(UInt8.self), owner: try r.optional { try $0.string() })
+            cache.folded[key] = ActivityTokens(input: try r.int(Int64.self), cached: try r.int(Int64.self),
+                write: try r.int(Int64.self), writeLong: try r.int(Int64.self), output: try r.int(Int64.self))
+        }
+        let keyCount = Int(try r.int(UInt32.self))
+        cache.foldedKeys.reserveCapacity(keyCount)
+        for _ in 0..<keyCount { cache.foldedKeys[try r.int(UInt64.self)] = try r.int(Int32.self) }
+        guard r.position == data.endIndex else { throw Malformed() }
+        return cache
+    }
+
+    static func migrate(_ legacy: LegacyActivityCache) -> ActivityCache {
+        var cache = ActivityCache()
+        cache.files.reserveCapacity(legacy.files.count)
+        for (key, old) in legacy.files {
+            cache.files[key] = ActivityFile(inode: old.inode, offset: old.offset, size: old.size, modified: old.modified,
+                indexedSince: old.indexedSince, guardLength: old.guardBytes.count,
+                guardDigest: old.guardBytes.isEmpty ? 0 : ActivityDigest.of(old.guardBytes), state: old.state,
+                records: old.records, ownerChecked: old.ownerChecked, profileID: old.profileID,
+                modelMetadataVersion: old.modelMetadataVersion)
+        }
+        return cache
+    }
 }
 
 /// Called only on the activity queue. Reads appended complete lines and persists a token-only index.
 final class ActivityIndex {
+    /// Responses older than this are folded: late copies, replays and owner changes no longer alter them.
+    static let defaultFoldAge: TimeInterval = 2 * 86_400
+    private let foldAge: TimeInterval
     private var cache: ActivityCache
     private let cacheURL: URL
+    private let legacyURL: URL?
+    private var needsSave = false
     private let roots: [(Provider, URL)]
     private let profiles: [AccountProfile]
     private let attributionStart: Date
     private let codexOwners: [String: String]
-    init(cacheURL: URL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".usage-bar/activity-index.json"),
-         roots: [(Provider, URL)]? = nil, workspaces: [UsageWorkspace]? = nil) {
+    static let defaultURL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".usage-bar/activity-index.bin")
+    static let defaultLegacyURL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".usage-bar/activity-index.json")
+
+    /// A custom `cacheURL` migrates only from an explicit `legacyURL`, never from the user's index.
+    init(cacheURL: URL = ActivityIndex.defaultURL, legacyURL: URL? = nil,
+         roots: [(Provider, URL)]? = nil, workspaces: [UsageWorkspace]? = nil,
+         foldAge: TimeInterval = ActivityIndex.defaultFoldAge) {
         self.cacheURL = cacheURL
+        self.foldAge = foldAge
+        self.legacyURL = legacyURL ?? (cacheURL == Self.defaultURL ? Self.defaultLegacyURL : nil)
         let workspaces = workspaces ?? WorkspaceStore.workspaces()
         profiles = roots == nil ? workspaces.flatMap(\.profiles).filter {
             $0.provider == .claude || $0.provider == .codex
@@ -409,14 +673,59 @@ final class ActivityIndex {
             owners[owner] = profile.id
         }
         codexOwners = owners
-        if let data = try? Data(contentsOf: cacheURL), let saved = try? JSONDecoder().decode(ActivityCache.self, from: data), saved.version == 1 {
+        if let data = try? Data(contentsOf: cacheURL), let saved = try? ActivityStore.decode(data) {
             cache = saved
+        } else if let legacyURL = self.legacyURL, let migrated = autoreleasepool(invoking: { () -> ActivityCache? in
+            // Mapped, so the large JSON is not left in malloc's cache after migration.
+            guard let data = try? Data(contentsOf: legacyURL, options: .alwaysMapped),
+                  let legacy = try? JSONDecoder().decode(LegacyActivityCache.self, from: data), legacy.version == 1 else { return nil }
+            return ActivityStore.migrate(legacy)
+        }) {
+            // Keeps cached records for deleted transcripts. They are folded on the first scan.
+            cache = migrated
+            needsSave = true
         } else { cache = ActivityCache() }
+        if let legacyURL = self.legacyURL, FileManager.default.fileExists(atPath: legacyURL.path) { needsSave = true }
     }
+
+    /// Distinct responses kept only as folded totals.
+    var foldedResponses: Int { cache.foldedKeys.count }
+
+    private func isFolded(_ id: String) -> Bool {
+        !cache.foldedKeys.isEmpty && cache.foldedKeys[ActivityDigest.of(id: id)] != nil
+    }
+
+    /// Moves responses whose counted copy is older than `before` into per-slot totals, using the
+    /// same first-copy and owner rules as `ActivitySnapshot.aggregate`. Returns the folded IDs.
+    private func fold(_ records: [ActivityRecord], before: Double, now: Double) -> Set<String> {
+        var folding = Set<String>(), decided = Set<String>()
+        for record in records where record.timestamp <= now {
+            guard decided.insert(record.id).inserted, record.timestamp < before else { continue }
+            folding.insert(record.id)
+        }
+        guard !folding.isEmpty else { return [] }
+        var owners: [String: Set<String>] = [:]
+        for record in records where folding.contains(record.id) {
+            guard let owner = record.accountID, !owner.isEmpty else { continue }
+            owners[record.id, default: []].insert(owner)
+        }
+        var done = Set<String>()
+        for record in records where record.timestamp <= now && folding.contains(record.id) {
+            guard done.insert(record.id).inserted else { continue }
+            let known = owners[record.id]
+            let key = ActivityFoldedKey(slot: Int32((record.timestamp / ActivityFoldedKey.slotLength).rounded(.down)),
+                provider: record.provider, model: record.model, speed: record.speed, geo: record.geo,
+                tier: ActivityPricing.contextTier(record), owner: known?.count == 1 ? known!.first : nil)
+            cache.folded[key, default: ActivityTokens()].add(record)
+            cache.foldedKeys[ActivityDigest.of(id: record.id)] = Int32((record.timestamp / 86_400).rounded(.down))
+        }
+        return folding
+    }
+
     func scan(now: Date = Date(), calendar: Calendar = .current) -> ActivitySnapshot {
         let earliest = ActivitySnapshot.historyStart(now: now, calendar: calendar).timeIntervalSince1970
         var issues = 0, filesRead = 0
-        var metadataChanged = false
+        var metadataChanged = needsSave
         var bytesRead: UInt64 = 0
         let fm = FileManager.default
         for (provider, root) in roots {
@@ -442,8 +751,9 @@ final class ActivityIndex {
                     defer { try? handle.close() }
                     var resume = !needsBackfill && file.inode == inode && size.uint64Value >= file.offset
                     if resume && file.offset > 0 {
-                        try handle.seek(toOffset: file.offset - UInt64(file.guardBytes.count))
-                        resume = try handle.read(upToCount: file.guardBytes.count) == file.guardBytes
+                        try handle.seek(toOffset: file.offset - UInt64(file.guardLength))
+                        let tail = try handle.read(upToCount: file.guardLength) ?? Data()
+                        resume = tail.count == file.guardLength && ActivityDigest.of(tail) == file.guardDigest
                     }
                     if !resume { file = ActivityFile() }
                     try handle.seek(toOffset: file.offset)
@@ -462,7 +772,8 @@ final class ActivityIndex {
                                     ActivityParser.parse(Data(line), provider: provider, state: &file.state,
                                         fallbackID: "\(provider.rawValue):\(key):\(position)")
                                 }
-                                file.records.append(contentsOf: records.filter { $0.timestamp >= earliest })
+                                // A copy of an already folded response was counted when it was folded.
+                                file.records.append(contentsOf: records.filter { $0.timestamp >= earliest && !isFolded($0.id) })
                             }
                             let consumed = newline - start + 1
                             position += UInt64(consumed); start = newline + 1
@@ -475,7 +786,9 @@ final class ActivityIndex {
                     file.size = size.uint64Value; file.modified = modified.timeIntervalSince1970; file.inode = inode
                     let guardLength = min(64, file.offset)
                     try handle.seek(toOffset: file.offset - guardLength)
-                    file.guardBytes = try handle.read(upToCount: Int(guardLength)) ?? Data()
+                    let tail = try handle.read(upToCount: Int(guardLength)) ?? Data()
+                    file.guardLength = tail.count
+                    file.guardDigest = tail.isEmpty ? 0 : ActivityDigest.of(tail)
                     cache.files[key] = file; filesRead += 1
                 } catch { issues += 1 }
             }
@@ -488,6 +801,16 @@ final class ActivityIndex {
                 cache.files[key]?.indexedSince = max(since, earliest)
             }
             if let file = cache.files[key], file.records.isEmpty && file.modified < earliest { cache.files.removeValue(forKey: key) }
+        }
+        if cache.folded.keys.contains(where: { Double($0.slot) * ActivityFoldedKey.slotLength < earliest }) {
+            cache.folded = cache.folded.filter { Double($0.key.slot) * ActivityFoldedKey.slotLength >= earliest }
+            metadataChanged = true
+        }
+        // A spare day keeps the digests valid for every time zone's local midnight.
+        let earliestDay = Int32((earliest / 86_400).rounded(.down)) - 1
+        if cache.foldedKeys.values.contains(where: { $0 < earliestDay }) {
+            cache.foldedKeys = cache.foldedKeys.filter { $0.value >= earliestDay }
+            metadataChanged = true
         }
         var records: [ActivityRecord] = []
         for key in cache.files.keys.sorted() {
@@ -533,18 +856,30 @@ final class ActivityIndex {
                 records.append(record)
             }
         }
+        let folded = fold(records, before: now.timeIntervalSince1970 - foldAge, now: now.timeIntervalSince1970)
+        if !folded.isEmpty {
+            for key in Array(cache.files.keys) where cache.files[key]!.records.contains(where: { folded.contains($0.id) }) {
+                // `filter` rather than `removeAll`, which would keep the folded records' capacity.
+                cache.files[key]!.records = cache.files[key]!.records.filter { !folded.contains($0.id) }
+            }
+            records = records.filter { !folded.contains($0.id) }
+            metadataChanged = true
+        }
         // Personal is the user's chosen fallback for activity without a unique known owner.
         let fallbackAccounts = Dictionary(uniqueKeysWithValues: profiles.filter {
             $0.id == "workspace:personal:\($0.provider.rawValue)"
         }.map { ($0.provider, $0.id) })
-        var result = ActivitySnapshot.aggregate(records, now: now, calendar: calendar, fallbackAccounts: fallbackAccounts)
+        var result = ActivitySnapshot.aggregate(records, folded: cache.folded, now: now, calendar: calendar,
+                                                fallbackAccounts: fallbackAccounts)
         result.issues = issues; result.bytesRead = bytesRead; result.filesRead = filesRead
         if filesRead > 0 || metadataChanged {
             do {
                 try fm.createDirectory(at: cacheURL.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-                let data = try JSONEncoder().encode(cache)
-                try data.write(to: cacheURL, options: .atomic)
+                try ActivityStore.encode(cache).write(to: cacheURL, options: .atomic)
                 try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: cacheURL.path)
+                needsSave = false
+                // The JSON index is superseded once its history is safely in the new store.
+                if let legacyURL, fm.fileExists(atPath: legacyURL.path) { try fm.removeItem(at: legacyURL) }
             } catch { result.issues += 1 }
         }
         return result

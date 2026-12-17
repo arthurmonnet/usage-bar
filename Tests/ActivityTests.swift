@@ -1,8 +1,83 @@
 import Foundation
 
+/// The JSON index format written before folding (version 1), kept here as an independent spec for migration tests.
+struct LegacyIndex: Encodable {
+    struct File: Encodable {
+        var inode: UInt64 = 0
+        var offset: UInt64 = 0
+        var size: UInt64 = 0
+        var modified: Double = 0
+        var indexedSince: Double?
+        var guardBytes = Data()
+        var state = ActivityParserState()
+        var records: [ActivityRecord] = []
+        var ownerChecked: Bool?
+        var profileID: String?
+        var modelMetadataVersion: Int?
+    }
+    var version = 1
+    var files: [String: File]
+}
+
 @main enum ActivityTests {
     static func require(_ condition: @autoclosure () -> Bool, _ message: String) { if !condition() { fatalError(message) } }
     static func line(_ object: [String: Any]) -> Data { try! JSONSerialization.data(withJSONObject: object) }
+    static func jsonl(_ objects: [[String: Any]]) -> Data { objects.reduce(into: Data()) { $0.append(line($1)); $0.append(10) } }
+
+    /// Indexes a transcript the way version 1 did, so an unchanged file resumes after migration.
+    static func legacyFile(_ url: URL, provider: Provider, earliest: Double) throws -> LegacyIndex.File {
+        let data = try Data(contentsOf: url)
+        let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+        var file = LegacyIndex.File()
+        var position = 0
+        for line in data.split(separator: 10, omittingEmptySubsequences: false).dropLast() {
+            file.records += ActivityParser.parse(Data(line), provider: provider, state: &file.state,
+                fallbackID: "\(provider.rawValue):\(url.path):\(position)").filter { $0.timestamp >= earliest }
+            position += line.count + 1
+        }
+        file.inode = (attributes[.systemFileNumber] as! NSNumber).uint64Value
+        file.offset = UInt64(position); file.size = UInt64(data.count)
+        file.modified = (attributes[.modificationDate] as! Date).timeIntervalSince1970
+        file.indexedSince = earliest
+        file.guardBytes = data[max(0, position - 64)..<position]
+        if provider == .codex { file.ownerChecked = true; file.modelMetadataVersion = 1 }
+        return file
+    }
+
+    static func transcriptPaths(_ root: URL) -> [URL] {
+        (FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil)?.allObjects as? [URL] ?? [])
+            .filter { $0.pathExtension == "jsonl" }
+    }
+
+    /// Every figure the panel can show: each period and history offset, provider, account and chart bucket.
+    static func panelFigures(_ snapshot: ActivitySnapshot) -> [String: (tokens: Int64, cost: Double, unpriced: Int64, unknown: Set<String>)] {
+        var figures: [String: (Int64, Double, Int64, Set<String>)] = [:]
+        func put(_ key: String, _ total: ActivityTotal) { figures[key] = (total.tokens, total.cost, total.unpricedTokens, total.unknownModels) }
+        for period in ActivityPeriod.allCases {
+            var offset = 0
+            while true {
+                let window = snapshot.window(period, offset: offset)
+                let prefix = "\(period.rawValue)\(offset)"
+                put(prefix, window.total(nil)); put(prefix + " unassigned", window.unassigned)
+                for provider in Provider.allCases { put(prefix + " " + provider.rawValue, window.total(provider)) }
+                for account in Set(window.buckets.flatMap { $0.accounts.keys }) { put(prefix + " " + account, window.total(accountID: account)) }
+                for bucket in window.buckets { put(prefix + " @\(bucket.start.timeIntervalSince1970)", bucket.total(nil)) }
+                guard window.hasEarlierPeriod else { break }
+                offset += 1
+            }
+        }
+        return figures
+    }
+
+    static func requireSameFigures(_ a: ActivitySnapshot, _ b: ActivitySnapshot, _ message: String) {
+        let left = panelFigures(a), right = panelFigures(b)
+        require(Set(left.keys) == Set(right.keys), message + " (same windows, providers and accounts)")
+        for (key, l) in left {
+            let r = right[key]!
+            require(l.tokens == r.tokens && l.unpriced == r.unpriced && l.unknown == r.unknown && abs(l.cost - r.cost) < 1e-9,
+                    message + " (\(key))")
+        }
+    }
     static func main() throws {
         let stamp = "2026-11-04T16:00:00Z"
         var claude = ActivityParserState()
@@ -160,7 +235,7 @@ import Foundation
         let file = logs.appendingPathComponent("test.jsonl")
         var bytes = line(message); bytes.append(10); bytes.append(line(message)); bytes.append(10)
         try bytes.write(to:file)
-        let cache = temp.appendingPathComponent("cache.json")
+        let cache = temp.appendingPathComponent("cache.bin")
         let index = ActivityIndex(cacheURL:cache, roots:[(.claude,logs)])
         let first = index.scan(now:now)
         require(first.total(nil,period:.day).tokens == 650, "File scans deduplicate responses")
@@ -176,31 +251,34 @@ import Foundation
         require(warm.bytesRead == 0 && warm.total(nil,period:.day).tokens == 1300, "Restart must reuse the persisted token-only index")
         try (line(next) + Data([10])).write(to:file)
         require(index.scan(now:now).total(nil,period:.day).tokens == 650, "A truncated log is reindexed rather than retaining obsolete records")
-        // Simulate an old calendar-month cache whose files have not changed.
+        // A version 1 JSON index from before the 90-day window: files lack indexedSince and hold only November.
         var oldMessage = message
         oldMessage["timestamp"] = "2026-10-20T16:00:00Z"
         var oldBody = oldMessage["message"] as! [String:Any]; oldBody["id"] = "october"; oldMessage["message"] = oldBody
         try (line(oldMessage) + Data([10]) + line(message) + Data([10])).write(to:file)
-        let backfillCache = temp.appendingPathComponent("backfill.json")
-        let full = ActivityIndex(cacheURL:backfillCache,roots:[(.claude,logs)])
-        require(full.scan(now:auditNow,calendar:calendar).total(nil,period:.month).tokens == 1300, "Read October records in the expanded window")
-        var saved = try JSONSerialization.jsonObject(with:Data(contentsOf:backfillCache)) as! [String:Any]
-        var files = saved["files"] as! [String:[String:Any]]
-        let cachedPath = files.keys.first!
-        var legacyFile = files[cachedPath]!
-        legacyFile.removeValue(forKey:"indexedSince")
-        legacyFile["records"] = (legacyFile["records"] as! [[String:Any]]).filter { ($0["timestamp"] as! Double) >= 1793505600 }
-        files[cachedPath] = legacyFile
+        let auditEarliest = ActivitySnapshot.historyStart(now: auditNow, calendar: calendar).timeIntervalSince1970
+        var legacyLog = try legacyFile(transcriptPaths(logs)[0], provider: .claude, earliest: auditEarliest)
+        legacyLog.indexedSince = nil
+        legacyLog.records = legacyLog.records.filter { $0.timestamp >= 1793505600 }
         // Deleted transcripts still have valid cached consumption and must survive migration.
-        var deletedFile = legacyFile
-        var deletedRecord = (legacyFile["records"] as! [[String:Any]])[0]; deletedRecord["id"] = "deleted-record"
-        deletedFile["records"] = [deletedRecord]
-        files[logs.appendingPathComponent("deleted.jsonl").path] = deletedFile
-        saved["files"] = files
-        try JSONSerialization.data(withJSONObject:saved).write(to:backfillCache)
-        let migrated = ActivityIndex(cacheURL:backfillCache,roots:[(.claude,logs)])
+        var deletedRecord = legacyLog.records[0]; deletedRecord.id = "deleted-record"
+        let deletedPath = logs.appendingPathComponent("deleted.jsonl").path
+        let legacyURL = temp.appendingPathComponent("activity-index.json")
+        try JSONEncoder().encode(LegacyIndex(files: [transcriptPaths(logs)[0].path: legacyLog,
+            deletedPath: LegacyIndex.File(modified: auditNow.timeIntervalSince1970, indexedSince: auditEarliest, records: [deletedRecord])]))
+            .write(to: legacyURL)
+        let backfillCache = temp.appendingPathComponent("backfill.bin")
+        let migrated = ActivityIndex(cacheURL:backfillCache,legacyURL:legacyURL,roots:[(.claude,logs)])
         require(migrated.scan(now:auditNow,calendar:calendar).total(nil,period:.month).tokens == 1950, "Backfill unchanged legacy files while preserving deleted-transcript records")
+        require(!FileManager.default.fileExists(atPath: legacyURL.path) && FileManager.default.fileExists(atPath: backfillCache.path),
+                "The JSON index is replaced by the compact index once migrated")
+        require(migrated.foldedResponses == 1, "History older than the fold age is kept as folded totals")
         require(migrated.scan(now:auditNow,calendar:calendar).bytesRead == 0, "Migration backfill runs once")
+        let reopened = ActivityIndex(cacheURL:backfillCache,roots:[(.claude,logs)]).scan(now:auditNow,calendar:calendar)
+        require(reopened.bytesRead == 0 && reopened.total(nil,period:.month).tokens == 1950,
+                "The compact index keeps folded and recent history across restarts")
+        require(ActivityIndex(cacheURL: temp.appendingPathComponent("other.bin"), roots: [(.claude, logs)]).foldedResponses == 0,
+                "A custom index location never migrates the user's own JSON index")
 
         let archive = temp.appendingPathComponent("archived_sessions")
         try FileManager.default.createDirectory(at:archive,withIntermediateDirectories:true)
@@ -209,12 +287,12 @@ import Foundation
             ["type":"token_usage_record","timestamp":stamp,"payload":["response_id":"archived-response","usage":u]]
         ]
         try codexLines.reduce(into:Data()) { $0.append(line($1)); $0.append(10) }.write(to:archive.appendingPathComponent("archived.jsonl"))
-        let archived = ActivityIndex(cacheURL:temp.appendingPathComponent("archive-index.json"),roots:[(.codex,archive)])
+        let archived = ActivityIndex(cacheURL:temp.appendingPathComponent("archive-index.bin"),roots:[(.codex,archive)])
         require(archived.scan(now:auditNow,calendar:calendar).total(.codex,period:.month).tokens == 1100, "Archived Codex sessions remain part of the 30-day total")
         let fableLogs = temp.appendingPathComponent("fable-logs")
         try FileManager.default.createDirectory(at: fableLogs, withIntermediateDirectories: true)
         try (line(fableMessage) + Data([10])).write(to: fableLogs.appendingPathComponent("fable.jsonl"))
-        let fableCache = temp.appendingPathComponent("fable-cache.json")
+        let fableCache = temp.appendingPathComponent("fable-cache.bin")
         _ = ActivityIndex(cacheURL: fableCache, roots: [(.claude, fableLogs)]).scan(now: now)
         let warmFable = ActivityIndex(cacheURL: fableCache, roots: [(.claude, fableLogs)]).scan(now: now)
         require(warmFable.bytesRead == 0 && warmFable.total(.claude, period: .day).unpricedTokens == 0
@@ -232,29 +310,124 @@ import Foundation
         ]
         try settingsEvents.reduce(into: Data()) { $0.append(line($1)); $0.append(10) }
             .write(to: settingsLogs.appendingPathComponent("settings.jsonl"))
-        let settingsCache = temp.appendingPathComponent("settings-cache.json")
+        let settingsCache = temp.appendingPathComponent("settings-cache.bin")
         let settingsSnapshot = ActivityIndex(cacheURL: settingsCache, roots: [(.codex, settingsLogs)]).scan(now: now)
         require(settingsSnapshot.total(nil, period: .day).tokens == 2200
                 && settingsSnapshot.total(nil, period: .day).unpricedTokens == 0
                 && abs(settingsSnapshot.total(nil, period: .day).cost - 0.00459) < 1e-10,
                 "Settings identify early usage, while later turn_context model changes remain respected")
-        var settingsSaved = try JSONSerialization.jsonObject(with: Data(contentsOf: settingsCache)) as! [String: Any]
-        var settingsFiles = settingsSaved["files"] as! [String: [String: Any]]
-        let settingsKey = settingsFiles.keys.first!
-        var oldSettingsFile = settingsFiles[settingsKey]!
-        var settingsRecords = oldSettingsFile["records"] as! [[String: Any]]
-        settingsRecords[0]["model"] = "unknown"
-        oldSettingsFile["records"] = settingsRecords
-        oldSettingsFile.removeValue(forKey: "modelMetadataVersion")
-        settingsFiles[settingsKey] = oldSettingsFile
-        settingsSaved["files"] = settingsFiles
-        try JSONSerialization.data(withJSONObject: settingsSaved).write(to: settingsCache)
-        let repairedSettings = ActivityIndex(cacheURL: settingsCache, roots: [(.codex, settingsLogs)]).scan(now: now)
+        // A version 1 index written before model metadata repair.
+        let settingsPath = transcriptPaths(settingsLogs)[0]
+        var oldSettingsFile = try legacyFile(settingsPath, provider: .codex,
+            earliest: ActivitySnapshot.historyStart(now: now, calendar: .current).timeIntervalSince1970)
+        oldSettingsFile.records[0].model = "unknown"
+        oldSettingsFile.modelMetadataVersion = nil
+        let settingsLegacy = temp.appendingPathComponent("settings-legacy.json")
+        try JSONEncoder().encode(LegacyIndex(files: [settingsPath.path: oldSettingsFile])).write(to: settingsLegacy)
+        let repairedCache = temp.appendingPathComponent("settings-repaired.bin")
+        let repairedSettings = ActivityIndex(cacheURL: repairedCache, legacyURL: settingsLegacy, roots: [(.codex, settingsLogs)]).scan(now: now)
         require(repairedSettings.bytesRead > 0 && repairedSettings.total(nil, period: .day).unpricedTokens == 0
                 && abs(repairedSettings.total(nil, period: .day).cost - 0.00459) < 1e-10,
                 "Legacy unknown-model records are repaired from their original settings, never the session's latest model")
-        require(ActivityIndex(cacheURL: settingsCache, roots: [(.codex, settingsLogs)]).scan(now: now).bytesRead == 0,
+        require(ActivityIndex(cacheURL: repairedCache, roots: [(.codex, settingsLogs)]).scan(now: now).bytesRead == 0,
                 "Model metadata repair runs once and preserves incremental indexing")
+
+        // Migration and folding keep every figure of a version 1 index: copies, owners, deleted transcripts,
+        // context-tier pricing, unknown models and history navigation.
+        let homes = temp.appendingPathComponent("homes")
+        let claudeHome = homes.appendingPathComponent("claude-personal")
+        let workCodex = homes.appendingPathComponent("codex-work"), homeCodex = homes.appendingPathComponent("codex-home")
+        for folder in [claudeHome.appendingPathComponent("projects/repo/subagents"), workCodex.appendingPathComponent("sessions"),
+                       homeCodex.appendingPathComponent("sessions")] {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        }
+        try line(["tokens": ["account_id": "acct-work"]]).write(to: workCodex.appendingPathComponent("auth.json"))
+        try line(["tokens": ["account_id": "acct-home"]]).write(to: homeCodex.appendingPathComponent("auth.json"))
+        let workspaces = [
+            UsageWorkspace(id: "personal", name: "Personal", profiles: [
+                AccountProfile(id: "workspace:personal:claude", provider: .claude, name: "Personal", homePath: claudeHome.path, usesCurrentHome: false),
+                AccountProfile(id: "workspace:personal:codex", provider: .codex, name: "Personal", homePath: homeCodex.path, usesCurrentHome: false)]),
+            UsageWorkspace(id: "work", name: "Work", profiles: [
+                AccountProfile(id: "workspace:obvious:codex", provider: .codex, name: "Work", homePath: workCodex.path, usesCurrentHome: false)])
+        ]
+        func at(_ hoursAgo: Double) -> String {
+            let f = ISO8601DateFormatter(); f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            return f.string(from: auditNow.addingTimeInterval(-hoursAgo * 3600))
+        }
+        func claudeLine(_ id: String, _ hoursAgo: Double, model: String = "claude-opus-5-5", input: Int = 1_000,
+                        speed: String? = nil, geo: String? = nil) -> [String: Any] {
+            var usage: [String: Any] = ["input_tokens": input, "cache_read_input_tokens": 2_000,
+                "cache_creation_input_tokens": 300, "cache_creation": ["ephemeral_1h_input_tokens": 100], "output_tokens": 400]
+            if let speed { usage["speed"] = speed }
+            if let geo { usage["inference_geo"] = geo }
+            return ["type": "assistant", "timestamp": at(hoursAgo), "requestId": "req-" + id,
+                    "message": ["id": id, "model": model, "usage": usage]]
+        }
+        func codexLog(owner: String, _ responses: [(String, Double, Int)]) -> [[String: Any]] {
+            [["type": "session_meta", "timestamp": at(2_000), "payload": ["creator_account_id": owner]],
+             ["type": "turn_context", "payload": ["model": "gpt-6.2-sol"]]]
+            + responses.map { id, hoursAgo, input in
+                ["type": "token_usage_record", "timestamp": at(hoursAgo), "payload": ["response_id": id,
+                    "usage": ["input_tokens": input, "cached_input_tokens": input / 2, "output_tokens": 700]]] }
+        }
+        // Minutes past the hour are deliberate: folded 15-minute slots must land in half-hour time zones' hours.
+        let projects = claudeHome.appendingPathComponent("projects/repo")
+        try jsonl([claudeLine("m-old40", 960.7), claudeLine("m-old10", 240.4, model: "claude-haiku-5-5", input: 150_000),
+                   claudeLine("m-fable", 72.6, model: "claude-fable-5-2", speed: "fast", geo: "us"),
+                   claudeLine("m-unknown", 480.25, model: "private-model"), claudeLine("m-recent", 1.2),
+                   // Two short requests in one slot: their folded sum must keep the short-context rate.
+                   claudeLine("m-haiku-a", 300.1, model: "claude-haiku-5-5", input: 60_000),
+                   claudeLine("m-haiku-b", 300.15, model: "claude-haiku-5-5", input: 60_000)])
+            .write(to: projects.appendingPathComponent("a.jsonl"))
+        try jsonl([claudeLine("m-old40", 960.7), claudeLine("m-recent", 1.2)]).write(to: projects.appendingPathComponent("b.jsonl"))
+        try jsonl([claudeLine("m-old60", 1_440.9, model: "claude-sonnet-5-5")])
+            .write(to: projects.appendingPathComponent("subagents/agent.jsonl"))
+        try jsonl(codexLog(owner: "acct-work", [("resp-long", 480.75, 300_000), ("resp-recent", 2.3, 9_000)]))
+            .write(to: workCodex.appendingPathComponent("sessions/x.jsonl"))
+        // The same response under two known accounts has no unique owner and uses the Personal fallback.
+        try jsonl(codexLog(owner: "acct-home", [("resp-long", 480.75, 300_000), ("resp-home", 144.1, 5_000),
+                                                  ("resp-short-a", 200.1, 150_000), ("resp-short-b", 200.15, 150_000)]))
+            .write(to: homeCodex.appendingPathComponent("sessions/y.jsonl"))
+        var legacyFiles: [String: LegacyIndex.File] = [:]
+        for (provider, root) in [(Provider.claude, claudeHome.appendingPathComponent("projects")),
+                                 (.codex, workCodex.appendingPathComponent("sessions")), (.codex, homeCodex.appendingPathComponent("sessions"))] {
+            for path in transcriptPaths(root) { legacyFiles[path.path] = try legacyFile(path, provider: provider, earliest: auditEarliest) }
+        }
+        var gone = try legacyFile(projects.appendingPathComponent("a.jsonl"), provider: .claude, earliest: auditEarliest)
+        gone.records = [gone.records[1]]
+        var goneOnly = gone.records[0]; goneOnly.id = "claude:gone:req-gone"; goneOnly.timestamp -= 5 * 86_400
+        gone.records.append(goneOnly)
+        legacyFiles[projects.appendingPathComponent("gone.jsonl").path] = gone
+        let legacyData = try JSONEncoder().encode(LegacyIndex(files: legacyFiles))
+        try legacyData.write(to: homes.appendingPathComponent("unfolded.json"))
+        try legacyData.write(to: homes.appendingPathComponent("folded.json"))
+        let unfolded = ActivityIndex(cacheURL: homes.appendingPathComponent("unfolded.bin"),
+            legacyURL: homes.appendingPathComponent("unfolded.json"),
+            workspaces: workspaces, foldAge: .infinity)
+        let foldedURL = homes.appendingPathComponent("folded.bin")
+        let foldedIndex = ActivityIndex(cacheURL: foldedURL, legacyURL: homes.appendingPathComponent("folded.json"), workspaces: workspaces)
+        let expected = unfolded.scan(now: auditNow, calendar: calendar)
+        let actual = foldedIndex.scan(now: auditNow, calendar: calendar)
+        require(expected.bytesRead == 0 && actual.bytesRead == 0, "Unchanged transcripts resume after migration without being re-read")
+        require(unfolded.foldedResponses == 0 && foldedIndex.foldedResponses == 12, "Distinct responses older than 48 hours are folded once")
+        requireSameFigures(expected, actual, "Migration and folding keep every panel figure")
+        let folded30 = actual.window(.month)
+        require(folded30.total(accountID: "workspace:obvious:codex").tokens == 9_700
+                && folded30.total(accountID: "workspace:personal:codex").tokens == 300_700 + 5_700 + 2 * 150_700
+                && folded30.unassigned.tokens == 0 && folded30.total(nil).unpricedTokens == 3_700,
+                "Known owners, conflicting owners and unknown models keep their attribution once folded")
+        for zone in ["America/New_York", "Asia/Kolkata", "Asia/Kathmandu"] {
+            var zoned = Calendar(identifier: .gregorian); zoned.timeZone = TimeZone(identifier: zone)!
+            requireSameFigures(unfolded.scan(now: auditNow, calendar: zoned),
+                               ActivityIndex(cacheURL: foldedURL, workspaces: workspaces).scan(now: auditNow, calendar: zoned),
+                               "A restarted compact index keeps every figure in \(zone)")
+        }
+        // A resumed session copies earlier responses into a new transcript; they were already counted.
+        try jsonl([claudeLine("m-old40", 960.7), claudeLine("m-old10", 240.4, model: "claude-haiku-5-5", input: 150_000),
+                   claudeLine("m-new", 0.5)]).write(to: projects.appendingPathComponent("resumed.jsonl"))
+        let resumed = ActivityIndex(cacheURL: foldedURL, workspaces: workspaces).scan(now: auditNow, calendar: calendar)
+        require(resumed.bytesRead > 0 && resumed.total(nil, period: .month).tokens == actual.total(nil, period: .month).tokens + 3_700,
+                "Copies of folded responses are not counted again")
         print("Activity tests passed")
     }
 }
