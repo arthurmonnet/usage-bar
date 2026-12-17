@@ -50,7 +50,7 @@ struct ActivityTotal {
         return (unpricedTokens > 0 ? "≥" : "") + String(format: "$%.2f est.", cost)
     }
     var help: String {
-        var text = "Local activity · input, output, and cache tokens. Estimated API equivalent in USD, not your subscription bill. GPT-6.2 rates checked Nov 20, 2026; Fable/Mythos 5 and 5.2 rates checked Nov 9, 2026; other rates checked Nov 4, 2026."
+        var text = "Local activity · input, output, and cache tokens. Estimated API equivalent in USD, not your subscription bill. Bundled rates checked Nov 2026; newer models use LiteLLM's community price list, checked hourly."
         if !unknownModels.isEmpty {
             text += " No published rate for: " + unknownModels.sorted().joined(separator: ", ") + ". Their tokens are counted; the displayed cost covers priced tokens only."
         }
@@ -74,6 +74,9 @@ enum ActivityPricing {
     }
 
     /// `tier` prices a folded total, whose summed tokens span many requests, at its requests' context tier.
+    /// Fallback for models the table below doesn't list. Tests swap in their own.
+    static var communityPrices = CommunityPrices.shared
+
     static func cost(_ r: ActivityRecord, asOf: Date = Date(), tier: UInt8? = nil) -> Double? {
         let context = tier.map { $0 == 0 ? 0 : contextThresholds[min(Int($0), contextThresholds.count) - 1] + 1 }
             ?? r.input + r.cached + r.write + r.writeLong
@@ -106,18 +109,25 @@ enum ActivityPricing {
         case "gpt-5.6-terra": rates = (2, 12, 0.2, 2.5, 5)
         case "gpt-5.6-sol": rates = (4, 20, 0.4, 5, 10)
         case "gpt-5.3-codex": rates = (1.75, 14, 0.175, 2.1875, 4.375)
-        default: return nil
+        default: break
+        }
+        // Models not bundled yet: the community list, whose rates already include long-context tiers.
+        var community = false
+        if rates == nil {
+            let base = model.hasSuffix("-fast") ? String(model.dropLast(5)) : model
+            rates = communityPrices.rates(for: model, context: context) ?? communityPrices.rates(for: base, context: context)
+            community = rates != nil
         }
         guard let rate = rates else { return nil }
         // Standard API-equivalent pricing. Known speed and geographic premiums are applied.
         var multiplier = r.geo == "us" ? 1.1 : 1.0
-        let fastModel = model == "claude-fable-5-2-fast" || model == "claude-mythos-5-2-fast"
+        let fastModel = model.hasSuffix("-fast")
         if r.speed == "fast" || r.speed == "priority" || fastModel { multiplier *= 2 }
         if r.speed == "ultrafast" {
             let promotionalRate = (model == "gpt-6.2-sol" || model == "gpt-6.2-astra") && asOf < ultrafastPromotionEnd
             multiplier *= promotionalRate ? 3 : 6
         }
-        let longContext = r.provider == .codex && model != "gpt-5.3-codex"
+        let longContext = !community && r.provider == .codex && model != "gpt-5.3-codex"
             && context > openAILongContext
         let inputMultiple = longContext ? 2.0 : 1.0
         let outputMultiple = longContext ? 1.5 : 1.0

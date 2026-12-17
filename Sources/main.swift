@@ -87,6 +87,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSPopo
 
     func refresh() {
         refreshActivity(force: true)
+        // At most hourly; re-prices activity only when the list actually changed.
+        CommunityPrices.shared.checkIfDue { [weak self] in self?.refreshActivity(force: true) }
         guard !refreshing else {
             refreshPending = true
             return

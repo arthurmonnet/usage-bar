@@ -41,7 +41,7 @@ Parser research cross-checked against T3 Code (MIT), commit `95e53a54dbd312fea7e
 - https://github.com/pingdotgg/t3code/blob/95e53a54dbd312fea7e8a2ef94514dc5f1c8ee3d/apps/server/src/provider/Drivers/codexUsage.ts
 - https://github.com/pingdotgg/t3code/blob/95e53a54dbd312fea7e8a2ef94514dc5f1c8ee3d/apps/server/src/usage/usagePricing.ts
 
-The Swift implementation has no T3 runtime dependency and no downloaded pricing service. Rates are bundled, so future model releases or price changes require a local update; unknown models are never mapped to a guessed price.
+Bundled rates come first. A model the bundled table doesn't list is priced from LiteLLM's community list (`model_prices_and_context_window.json` on GitHub), checked at most hourly with a conditional request and saved to `~/.usage-bar/model-prices.json`; offline, the last saved copy is used. Only first-party chat entries (no provider prefix) are kept. Their long-context tiers (`*_above_<N>k_tokens`) are used as published, without the bundled OpenAI premium on top; folded history resolves them at its stored tiers, so a 200K tier applies to folded totals only above 272K. Speed and US-residency premiums apply the same way as for bundled rates. Missing cache rates fall back to 0.1× input for reads and 1.25× for writes. A model in neither list is never mapped to a guessed price, and its name is listed in the cost tooltip.
 
 ## Model coverage audit — November 9, 2026
 

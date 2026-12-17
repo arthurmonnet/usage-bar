@@ -79,6 +79,12 @@ struct LegacyIndex: Encodable {
         }
     }
     static func main() throws {
+        // Never read the user's downloaded price list.
+        let pricesDir = FileManager.default.temporaryDirectory.appendingPathComponent("usage-bar-prices-\(UUID().uuidString)")
+        ActivityPricing.communityPrices = CommunityPrices(cacheURL: pricesDir.appendingPathComponent("none.json"))
+        try communityPriceTests(pricesDir)
+        ActivityPricing.communityPrices = CommunityPrices(cacheURL: pricesDir.appendingPathComponent("none.json"))
+
         let stamp = "2026-11-04T16:00:00Z"
         var claude = ActivityParserState()
         let message: [String: Any] = ["type":"assistant", "timestamp":stamp, "requestId":"req1",
@@ -429,5 +435,61 @@ struct LegacyIndex: Encodable {
         require(resumed.bytesRead > 0 && resumed.total(nil, period: .month).tokens == actual.total(nil, period: .month).tokens + 3_700,
                 "Copies of folded responses are not counted again")
         print("Activity tests passed")
+    }
+
+    static func communityPriceTests(_ dir: URL) throws {
+        let list: [String: Any] = [
+            "sample_spec": ["mode": "chat"],
+            "gpt-9-nova": ["mode": "responses", "litellm_provider": "openai",
+                "input_cost_per_token": 2e-06, "output_cost_per_token": 1e-05, "cache_read_input_token_cost": 2e-07,
+                "cache_creation_input_token_cost": 2.5e-06, "cache_creation_input_token_cost_above_12hr": 5e-06,
+                "input_cost_per_token_above_272k_tokens": 4e-06, "output_cost_per_token_above_272k_tokens": 1.5e-05,
+                "input_cost_per_token_priority": 4e-06],
+            "claude-opus-9": ["mode": "chat", "input_cost_per_token": 1e-06, "output_cost_per_token": 5e-06,
+                "cache_creation_input_token_cost_above_1hr": 2e-06],
+            "claude-opus-5-5": ["mode": "chat", "input_cost_per_token": 1e-03, "output_cost_per_token": 1e-03],
+            "azure/gpt-9-nova": ["mode": "chat", "input_cost_per_token": 1.0, "output_cost_per_token": 1.0],
+            "text-embedding-9": ["mode": "embedding", "input_cost_per_token": 1e-07],
+        ]
+        let parsed = CommunityPrices.parse(try JSONSerialization.data(withJSONObject: list))!
+        require(Set(parsed.keys) == ["gpt-9-nova", "claude-opus-9", "claude-opus-5-5"],
+                "Keep first-party chat models only: no provider-prefixed, embedding or spec entries")
+        require(parsed["gpt-9-nova"]!.above?["272k"]?.input == 4e-06 && parsed["gpt-9-nova"]!.above?["272k"]?.cacheRead == 2e-07,
+                "Read long-context tiers, falling back to base rates for fields a tier doesn't list")
+        require(parsed["gpt-9-nova"]!.cacheWriteLong == 5e-06 && parsed["claude-opus-9"]!.cacheWriteLong == 2e-06,
+                "Long cache writes come from the 12-hour (OpenAI) or 1-hour (Anthropic) field")
+        require(abs(parsed["claude-opus-9"]!.cacheRead - 1e-07) < 1e-15 && abs(parsed["claude-opus-9"]!.cacheWrite - 1.25e-06) < 1e-15,
+                "Missing cache rates fall back to the usual 0.1× read and 1.25× write")
+        require(CommunityPrices.tokens("272k") == 272_000 && CommunityPrices.tokens("1m") == 1_000_000 && CommunityPrices.tokens("12hr") == nil,
+                "Parse tier labels")
+
+        // A saved copy loads on launch, and its rates price models the bundled table doesn't list.
+        let cacheURL = dir.appendingPathComponent("model-prices.json")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let encoder = JSONEncoder(); encoder.dateEncodingStrategy = .iso8601
+        struct Saved: Encodable { var etag: String?; var checkedAt: Date; var models: [String: CommunityPrices.Rates] }
+        try encoder.encode(Saved(etag: "x", checkedAt: Date(), models: parsed)).write(to: cacheURL)
+        let prices = CommunityPrices(cacheURL: cacheURL)
+        require(prices.modelCount == 3, "Load the saved price list")
+        ActivityPricing.communityPrices = prices
+
+        let now = Date()
+        var request = ActivityRecord(id: "nova", timestamp: now.timeIntervalSince1970, provider: .codex, model: "gpt-9-nova",
+            input: 100_000, cached: 0, write: 0, writeLong: 0, output: 1_000_000)
+        require(abs(ActivityPricing.cost(request)! - 10.2) < 1e-9, "Price an unbundled model from the community list")
+        request.speed = "priority"
+        require(abs(ActivityPricing.cost(request)! - 20.4) < 1e-9, "Fast mode doubles community rates too")
+        request.speed = "standard"
+        request.input = 300_000; request.output = 0
+        require(abs(ActivityPricing.cost(request)! - 1.2) < 1e-9, "Use the community long-context tier, without the bundled premium on top")
+        require(abs(ActivityPricing.cost(request, tier: 2)! - 1.2) < 1e-9, "Folded history keeps its long-context tier")
+        request.model = "gpt-9-nova-fast"; request.input = 100_000; request.output = 1_000_000
+        require(abs(ActivityPricing.cost(request)! - 20.4) < 1e-9, "A -fast model id uses its base rates at the fast premium")
+
+        var bundled = request
+        bundled.provider = .claude; bundled.model = "claude-opus-5-5"; bundled.input = 1_000_000; bundled.output = 0
+        require(abs(ActivityPricing.cost(bundled)! - 4) < 1e-9, "Bundled rates win over the community list")
+        bundled.model = "claude-unknown-1"
+        require(ActivityPricing.cost(bundled) == nil, "Models in neither list stay unpriced")
     }
 }

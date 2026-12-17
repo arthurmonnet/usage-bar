@@ -16,7 +16,7 @@ trap 'rm -rf "$WORK"' EXIT
 
 git show "$1:Sources/Activity.swift" > "$WORK/OldActivity.swift"
 xcrun swiftc -O Sources/Models.swift Sources/Workspaces.swift "$WORK/OldActivity.swift" Tests/ActivityIndexBench.swift -o "$WORK/old"
-xcrun swiftc -O -D NEW_INDEX Sources/Models.swift Sources/Workspaces.swift Sources/Activity.swift Tests/ActivityIndexBench.swift -o "$WORK/new"
+xcrun swiftc -O -D NEW_INDEX Sources/Models.swift Sources/Workspaces.swift Sources/Activity.swift Sources/ModelPrices.swift Tests/ActivityIndexBench.swift -o "$WORK/new"
 cp "$SOURCE" "$WORK/old.json"
 cp "$SOURCE" "$WORK/legacy.json"
 # Responses written after the copy are excluded, so both builds see the same history.
