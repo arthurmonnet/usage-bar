@@ -5,6 +5,7 @@ enum Provider: String, Codable, CaseIterable {
     case codex
     case grok
     case kimi
+    case antigravity
 
     var title: String {
         switch self {
@@ -12,6 +13,7 @@ enum Provider: String, Codable, CaseIterable {
         case .codex: return "Codex"
         case .grok: return "Grok Build"
         case .kimi: return "Kimi Code"
+        case .antigravity: return "Antigravity"
         }
     }
 
@@ -21,6 +23,7 @@ enum Provider: String, Codable, CaseIterable {
         case .codex: return "O"
         case .grok: return "X"
         case .kimi: return "K"
+        case .antigravity: return "A"
         }
     }
 
@@ -30,6 +33,7 @@ enum Provider: String, Codable, CaseIterable {
         case .codex: return "CODEX_HOME"
         case .grok: return "GROK_HOME"
         case .kimi: return "KIMI_CODE_HOME"
+        case .antigravity: return "GEMINI_HOME"
         }
     }
 }

@@ -150,6 +150,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSPopo
     }
 
     func fallback(_ id: String, _ reason: String) -> UsageState {
+        if reason == WorkspaceUsageClient.claudeSignInRequired || reason == WorkspaceUsageClient.antigravitySignInRequired {
+            UsageCache.remove(id)
+            return .unavailable(reason)
+        }
         if let cached = UsageCache.load(id) { return .stale(cached, reason) }
         return .unavailable(reason)
     }
@@ -197,20 +201,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSPopo
         let profiles = displayedProfiles()
         let claude = profiles.first { $0.provider == .claude }.flatMap { usage[$0.id] }
         let codex = profiles.first { $0.provider == .codex }.flatMap { usage[$0.id] }
+        let antigravity = profiles.first { $0.provider == .antigravity }
+            ?? workspaces.lazy.flatMap(\.profiles).first { $0.provider == .antigravity }
+        var entries: [(provider: Provider, state: UsageState?)] = [(.claude, claude), (.codex, codex)]
+        if let antigravity {
+            entries.append((.antigravity, usage[antigravity.id]))
+        }
         button.title = ""
         button.imagePosition = .imageOnly
-        button.image = Render.statusSummary(claude: claude, codex: codex)
-        button.setAccessibilityLabel("Claude five-hour and weekly usage, then Codex weekly usage")
-        button.toolTip = profiles.map { profile in
+        button.image = Render.statusSummary(entries)
+        button.setAccessibilityLabel("Claude and Codex usage" + (antigravity == nil ? "" : ", and Antigravity Gemini weekly usage"))
+        var tooltipProfiles = profiles.filter { $0.provider == .claude || $0.provider == .codex }
+        if let antigravity { tooltipProfiles.append(antigravity) }
+        button.toolTip = tooltipProfiles.map { profile in
             let state = usage[profile.id]
             let value = UsagePresentation.statusWindow(state?.usage, provider: profile.provider)
                 .map { String(format: "%.0f%% used", $0.usedPercent) } ?? "Unavailable"
+            let cached = state?.isStale == true ? " (cached)" : ""
+            if profile.provider == .antigravity {
+                return "Antigravity · \(profile.name) · Gemini week: \(value)\(cached)"
+            }
             let weekly = state?.usage?.windows.first { $0.durationMinutes == 10_080 }
                 .map { String(format: "%.0f%% used", $0.usedPercent) } ?? "Unavailable"
             let reset = state?.usage?.windows.first { $0.durationMinutes == 300 }
                 .map { UsagePresentation.reset($0) } ?? "Reset time unavailable"
+            if UsagePresentation.hasNoSessionLimit(state?.usage, provider: profile.provider) {
+                return "Claude · \(profile.name) · week: \(weekly)\(cached)"
+            }
             return (profile.provider == .claude ? "Claude · 5h: \(value) · \(reset) · week: \(weekly)" : "Codex · week: \(value)")
-                + (state?.isStale == true ? " (cached)" : "")
+                + cached
         }.joined(separator: "\n")
         button.setAccessibilityValue(button.toolTip)
         panelModel.workspaces = workspaces

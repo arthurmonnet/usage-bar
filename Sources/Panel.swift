@@ -26,6 +26,9 @@ final class PanelModel: ObservableObject {
 
 enum ProviderIcon {
     static func image(_ provider: Provider) -> NSImage {
+        if provider == .antigravity, let symbol = NSImage(systemSymbolName: "sparkle", accessibilityDescription: nil) {
+            return symbol
+        }
         let name = provider == .claude ? "claude" : "openai"
         let image = Bundle.main.url(forResource: name, withExtension: "png")
             .flatMap { NSImage(contentsOf: $0) } ?? NSImage(size: NSSize(width: 18, height: 18))
@@ -34,7 +37,8 @@ enum ProviderIcon {
     }
 
     static func tint(_ provider: Provider) -> NSColor {
-        provider == .claude
+        if provider == .antigravity { return .systemBlue }
+        return provider == .claude
             ? NSColor(srgbRed: 0.851, green: 0.467, blue: 0.341, alpha: 1)
             : NSColor(srgbRed: 0.063, green: 0.639, blue: 0.498, alpha: 1)
     }
@@ -197,10 +201,13 @@ struct UsagePanel: View {
 
     private func compactProvider(_ entry: PanelEntry, now: Date) -> some View {
         let usage = entry.state?.usage
-        let primary = (usage?.windows ?? []).filter {
-            entry.profile.provider == .claude
-                ? $0.label == "5 hours" || $0.label == "Weekly"
-                : $0.label == "Weekly" || $0.label == "Monthly credit limit"
+        let provider = entry.profile.provider
+        let primary = (usage?.windows ?? []).filter { window in
+            switch provider {
+            case .antigravity: return UsagePresentation.isGeminiWindow(window)
+            case .claude: return window.label == "5 hours" || window.label == "Weekly"
+            default: return window.label == "Weekly" || window.label == "Monthly credit limit"
+            }
         }
         let extra = (usage?.windows ?? []).filter { window in !primary.contains(window) }
         let expanded = expandedExtraLimits.contains(entry.id)
@@ -208,7 +215,7 @@ struct UsagePanel: View {
             HStack(spacing: 6) {
                 Image(nsImage: ProviderIcon.panelImage(entry.profile.provider))
                     .renderingMode(.original).resizable().frame(width: 16, height: 16).accessibilityHidden(true)
-                Text(entry.profile.provider == .claude ? "Claude" : "Codex")
+                Text(provider == .claude ? "Claude" : provider.title)
                     .font(.system(size: 13, weight: .medium))
                 Spacer()
                 let plan = usage?.plan?.replacingOccurrences(of: "Claude ", with: "") ?? ""
@@ -250,7 +257,7 @@ struct UsagePanel: View {
             .replacingOccurrences(of: "Reset due · refresh to update", with: "Due")
         return HStack(spacing: 8) {
             Text(window.shortLabel == "W" ? "Week" : window.shortLabel)
-                .frame(width: 43, alignment: .leading).lineLimit(1)
+                .frame(width: provider == .antigravity ? 100 : 43, alignment: .leading).lineLimit(1)
             GeometryReader { geometry in
                 ZStack(alignment: .leading) {
                     Capsule().fill(Color.primary.opacity(0.08)).frame(height: 4)
@@ -299,7 +306,7 @@ struct UsagePanel: View {
                 }
                 .frame(width: 126, height: 22, alignment: .trailing)
             }.padding(.bottom, 2)
-            ForEach(model.entries.sorted {
+            ForEach(model.entries.filter { $0.profile.provider == .claude || $0.profile.provider == .codex }.sorted {
                 $0.profile.provider == $1.profile.provider ? $0.profile.name < $1.profile.name
                     : $0.profile.provider.rawValue < $1.profile.provider.rawValue
             }) { entry in

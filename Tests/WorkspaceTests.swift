@@ -70,6 +70,23 @@ import Foundation
             "rate_limits": ["five_hour": ["utilization": 12], "seven_day": ["utilization": 20]]
         ], plan: "Claude Max")
         require(usage?.windows.count == 2 && usage?.plan == "Claude Max", "Parse account-scoped Claude quotas")
+        let antigravity = WorkspaceUsageClient.parseAntigravity(["command": ["name": "usage", "data": [
+            "groups": [
+                ["name": "Gemini Models", "buckets": [
+                    ["window": "weekly", "remaining_fraction": 0.75, "reset_time": "2026-12-16T16:17:21Z"],
+                    ["window": "5h", "remaining_fraction": 1.0, "reset_time": "1970-01-01T00:00:00Z"]
+                ]],
+                ["name": "Claude and GPT models", "buckets": [
+                    ["window": "weekly", "remaining_fraction": 0.25],
+                    ["window": "5h", "remaining_fraction": -1.0]
+                ]]
+            ]
+        ]]])
+        require(antigravity?.windows.map(\.shortLabel) == ["Gemini · 5h", "Gemini · Week", "Claude/GPT · Week"],
+                "Keep separate Antigravity quota groups and skip invalid percentages")
+        require(antigravity?.windows.map(\.usedPercent) == [0, 25, 75], "Show used percentages consistently")
+        require(antigravity?.windows.first?.resetsAt == nil && antigravity?.windows[1].resetsAt != nil,
+                "An unset Antigravity reset is not a due reset")
         let codex = UsageAPI.parseCodexRateLimits(["result": ["rateLimits": [
             "secondary": ["usedPercent": 25, "windowDurationMins": 10080],
             "individualLimit": ["remainingPercent": 82, "resetsAt": 2000000000]

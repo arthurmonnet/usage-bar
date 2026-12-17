@@ -10,7 +10,19 @@ enum UsagePresentation {
 
     static func statusWindow(_ usage: ProviderUsage?, provider: Provider) -> UsageWindow? {
         let duration = provider == .claude ? 300 : 10_080
-        return usage?.windows.first { $0.durationMinutes == duration }
+        return usage?.windows.first {
+            $0.durationMinutes == duration && (provider != .antigravity || isGeminiWindow($0))
+        }
+    }
+
+    /// True when a Claude plan reports usage but has no 5h limit (e.g. Ultra), so the slot is omitted, not shown as unknown.
+    static func hasNoSessionLimit(_ usage: ProviderUsage?, provider: Provider) -> Bool {
+        guard provider == .claude, let usage, !usage.windows.isEmpty else { return false }
+        return !usage.windows.contains { $0.durationMinutes == 300 }
+    }
+
+    static func isGeminiWindow(_ window: UsageWindow) -> Bool {
+        window.label.hasPrefix("Gemini Models · ")
     }
 
     /// Even consumption over the provider's actual window, never a forecast from token counts.

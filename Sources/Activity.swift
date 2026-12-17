@@ -386,7 +386,9 @@ final class ActivityIndex {
          roots: [(Provider, URL)]? = nil, workspaces: [UsageWorkspace]? = nil) {
         self.cacheURL = cacheURL
         let workspaces = workspaces ?? WorkspaceStore.workspaces()
-        profiles = roots == nil ? workspaces.flatMap(\.profiles) : []
+        profiles = roots == nil ? workspaces.flatMap(\.profiles).filter {
+            $0.provider == .claude || $0.provider == .codex
+        } : []
         self.roots = roots ?? profiles.flatMap { profile -> [(Provider, URL)] in
             guard let path = profile.homePath else { return [] }
             let base = URL(fileURLWithPath: path)

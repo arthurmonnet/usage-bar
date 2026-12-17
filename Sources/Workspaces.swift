@@ -190,10 +190,12 @@ enum WorkspaceStore {
         config.workspaces.map { workspace in
             var seen = Set<Provider>()
             let profiles = workspace.accounts.compactMap { account -> AccountProfile? in
-                guard supportedProviders.contains(account.provider), seen.insert(account.provider).inserted else { return nil }
+                guard supportedProviders.contains(account.provider) || account.provider == .antigravity,
+                      seen.insert(account.provider).inserted else { return nil }
                 let expanded = account.home.hasPrefix("~") ? home.path + account.home.dropFirst() : account.home
                 let path = URL(fileURLWithPath: expanded).standardizedFileURL.path
-                let standard = home.appendingPathComponent(".\(account.provider.rawValue)").standardizedFileURL.path
+                let folder = account.provider == .antigravity ? ".gemini" : ".\(account.provider.rawValue)"
+                let standard = home.appendingPathComponent(folder).standardizedFileURL.path
                 return AccountProfile(id: "workspace:\(workspace.id):\(account.provider.rawValue)",
                     provider: account.provider, name: workspace.name, homePath: path,
                     usesCurrentHome: path == standard)
