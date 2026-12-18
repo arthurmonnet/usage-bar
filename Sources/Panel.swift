@@ -173,25 +173,24 @@ struct UsagePanel: View {
     private var usageBody: some View {
         TimelineView(.periodic(from: .now, by: 60)) { context in
             PanelTopLayout {
-                VStack(alignment: .leading, spacing: 18) {
+                VStack(alignment: .leading, spacing: 20) {
                     if model.workspaces.isEmpty {
                         ForEach(model.entries) { entry in
                             provider(entry, now: context.date)
                         }
                     } else {
                         ForEach(Array(model.workspaces.enumerated()), id: \.element.id) { index, workspace in
-                            if index > 0 { Divider() }
                             workspaceSection(workspace, now: context.date)
                         }
                     }
                     if model.display.panelShowsActivity {
-                        Divider()
+                        Divider().opacity(0.6)
                         activitySection
                     }
-                    HStack(spacing: 12) {
+                    HStack(spacing: 10) {
                         if model.workspaces.count > 1 { menuBarPicker }
                         Text(updated(now: context.date))
-                            .font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1).fixedSize()
+                            .font(.system(size: 11)).foregroundStyle(.tertiary).lineLimit(1).fixedSize()
                         Spacer(minLength: 0)
                         action("Refresh", symbol: "arrow.clockwise", model.refresh)
                             .disabled(model.refreshing)
@@ -212,18 +211,20 @@ struct UsagePanel: View {
 
     /// Which group the menu bar shows, picked where the numbers are.
     private var menuBarPicker: some View {
-        HStack(spacing: 4) {
-            Image(systemName: "menubar.rectangle").font(.system(size: 11)).foregroundStyle(.secondary)
-                .accessibilityHidden(true)
+        Menu {
             Picker("Menu bar", selection: Binding(get: { model.menuWorkspaceID },
                                                   set: { model.selectMenuWorkspace($0) })) {
                 ForEach(model.workspaces, id: \.id) { workspace in
                     Text(workspace.name).tag(workspace.id)
                 }
             }
-            .pickerStyle(.menu).labelsHidden().controlSize(.small).fixedSize()
+            .pickerStyle(.inline).labelsHidden()
+        } label: {
+            Text(model.workspaces.first { $0.id == model.menuWorkspaceID }?.name ?? "Menu bar")
         }
+        .menuStyle(.borderlessButton).controlSize(.small).fixedSize()
         .help("Choose the group shown in the menu bar")
+        .accessibilityLabel("Menu bar group")
     }
 
     private func provider(_ entry: PanelEntry, now: Date) -> some View {
@@ -249,20 +250,21 @@ struct UsagePanel: View {
 
     private func workspaceSection(_ workspace: UsageWorkspace, now: Date) -> some View {
         let expanded = !collapsedWorkspaces.contains(workspace.id)
-        return VStack(alignment: .leading, spacing: 9) {
+        return VStack(alignment: .leading, spacing: 10) {
             Button {
                 if expanded { collapsedWorkspaces.insert(workspace.id) }
                 else { collapsedWorkspaces.remove(workspace.id) }
                 UserDefaults.standard.set(Array(collapsedWorkspaces), forKey: "collapsed-workspaces")
                 model.layoutChanged()
             } label: {
-                HStack(spacing: 6) {
-                    Text(workspace.name).font(.system(size: 13, weight: .medium))
+                HStack(spacing: 5) {
+                    Text(workspace.name).font(.system(size: 11.5, weight: .medium)).foregroundStyle(.secondary)
                     Image(systemName: expanded ? "chevron.down" : "chevron.right")
-                        .font(.system(size: 8, weight: .medium)).foregroundStyle(.secondary)
+                        .font(.system(size: 7.5, weight: .medium)).foregroundStyle(.tertiary)
                     Spacer()
                     if model.menuWorkspaceID == workspace.id {
-                        Text("Menu bar").font(.system(size: 10)).foregroundStyle(.secondary)
+                        Image(systemName: "menubar.rectangle").font(.system(size: 10)).foregroundStyle(.tertiary)
+                            .help("Shown in the menu bar").accessibilityLabel("Shown in the menu bar")
                     }
                 }.contentShape(Rectangle())
             }
@@ -293,27 +295,29 @@ struct UsagePanel: View {
     private func signedOutRow(_ entry: PanelEntry, group: String?) -> some View {
         let provider = entry.profile.provider
         let label = entry.profile.name
-        return HStack(spacing: 10) {
-            ProviderTile(provider: provider, size: 24, muted: true)
-            VStack(alignment: .leading, spacing: 1) {
+        return VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 6) {
+                Image(nsImage: ProviderIcon.panelImage(provider))
+                    .renderingMode(.original).resizable().frame(width: 14, height: 14)
+                    .grayscale(1).opacity(0.5).accessibilityHidden(true)
                 Text("\(provider == .claude ? "Claude" : provider.title) · \(label)")
-                    .font(.system(size: 13, weight: .medium)).lineLimit(1)
+                    .font(.system(size: 13, weight: .medium)).foregroundStyle(.secondary).lineLimit(1)
+                Spacer(minLength: 6)
+                if model.signingIn[entry.id] == nil {
+                    Button("Sign in") { model.signIn(entry.profile) }
+                        .buttonStyle(.plain).font(.system(size: 11, weight: .medium)).foregroundStyle(Color.accentColor)
+                        .help(signInHelp(provider))
+                }
+            }
+            Group {
                 if let session = model.signingIn[entry.id] {
                     SessionStatus(session: session, compact: true)
                 } else {
-                    Text("Signed out, usage paused").font(.system(size: 11)).foregroundStyle(.secondary)
+                    Text("Signed out · usage paused").font(.system(size: 10)).foregroundStyle(.tertiary)
                 }
             }
-            Spacer(minLength: 6)
-            if model.signingIn[entry.id] == nil {
-                Button("Sign in") { model.signIn(entry.profile) }
-                    .controlSize(.small)
-                    .help(signInHelp(provider))
-            }
+            .frame(height: 22, alignment: .leading)
         }
-        .padding(.horizontal, 10).padding(.vertical, 8)
-        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.primary.opacity(0.04)))
-        .padding(.vertical, 2)
         .accessibilityElement(children: .combine)
     }
 
@@ -334,13 +338,13 @@ struct UsagePanel: View {
         return VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 6) {
                 Image(nsImage: ProviderIcon.panelImage(entry.profile.provider))
-                    .renderingMode(.original).resizable().frame(width: 16, height: 16).accessibilityHidden(true)
+                    .renderingMode(.original).resizable().frame(width: 14, height: 14).accessibilityHidden(true)
                 Text(title(entry.profile, group: group))
                     .font(.system(size: 13, weight: .medium)).lineLimit(1)
                 Spacer()
                 let plan = usage?.plan?.replacingOccurrences(of: "Claude ", with: "") ?? ""
                 let credits = usage?.resetCredits.map { " · \($0) resets" } ?? ""
-                Text(plan + credits).font(.system(size: 10)).foregroundStyle(.secondary)
+                Text(plan + credits).font(.system(size: 10)).foregroundStyle(.tertiary)
             }
             ForEach(Array(shown.enumerated()), id: \.offset) { _, window in
                 compactQuota(window, provider: entry.profile.provider, now: now)
@@ -380,11 +384,11 @@ struct UsagePanel: View {
                 .frame(width: provider == .antigravity ? 100 : 43, alignment: .leading).lineLimit(1)
             GeometryReader { geometry in
                 ZStack(alignment: .leading) {
-                    Capsule().fill(Color.primary.opacity(0.08)).frame(height: 4)
-                    Capsule().fill(Color(nsColor: ProviderIcon.tint(provider)))
-                        .frame(width: geometry.size.width * model.display.value(window) / 100, height: 4)
+                    Capsule().fill(Color.primary.opacity(0.07)).frame(height: 3)
+                    Capsule().fill(Self.barFill(window))
+                        .frame(width: geometry.size.width * model.display.value(window) / 100, height: 3)
                     if let pace {
-                        Rectangle().fill(Color.secondary).frame(width: 1, height: 10)
+                        Rectangle().fill(Color.primary.opacity(0.3)).frame(width: 1, height: 8)
                             .offset(x: max(0, geometry.size.width * model.display.marker(pace) / 100 - 0.5))
                     }
                 }.frame(height: 22)
@@ -392,6 +396,7 @@ struct UsagePanel: View {
             Text(model.display.text(window))
                 .frame(width: 32, alignment: .trailing).foregroundStyle(.primary)
             Text(reset).frame(width: 49, alignment: .trailing).lineLimit(1).minimumScaleFactor(0.8)
+                .foregroundStyle(.tertiary)
         }
         .frame(height: 22)
         .font(.system(size: 10)).monospacedDigit().foregroundStyle(.secondary)
@@ -410,9 +415,9 @@ struct UsagePanel: View {
                     model.layoutChanged()
                 } label: {
                     HStack(spacing: 5) {
-                        Text(title).font(.system(size: 13, weight: .medium))
+                        Text(title).font(.system(size: 11.5, weight: .medium)).foregroundStyle(.secondary)
                         Image(systemName: activityExpanded ? "chevron.down" : "chevron.right")
-                            .font(.system(size: 8, weight: .medium)).foregroundStyle(.secondary)
+                            .font(.system(size: 7.5, weight: .medium)).foregroundStyle(.tertiary)
                     }.contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -523,8 +528,8 @@ struct UsagePanel: View {
             let pace = UsagePresentation.pace(window, now: now)
             GeometryReader { geometry in
                 ZStack(alignment: .leading) {
-                    Capsule().fill(Color.primary.opacity(0.08)).frame(height: 5)
-                    Capsule().fill(Color(nsColor: ProviderIcon.tint(provider)))
+                    Capsule().fill(Color.primary.opacity(0.07)).frame(height: 5)
+                    Capsule().fill(Self.barFill(window))
                         .frame(width: geometry.size.width * model.display.value(window) / 100, height: 5)
                     if let pace {
                         Rectangle().fill(Color.secondary).frame(width: 1, height: 11)
@@ -546,8 +551,17 @@ struct UsagePanel: View {
         }
     }
 
+    /// Neutral until a limit gets close, then amber, then red.
+    static func barFill(_ window: UsageWindow) -> Color {
+        switch window.usedPercent {
+        case 90...: return Color(nsColor: .systemRed)
+        case 75...: return Color(nsColor: .systemOrange)
+        default: return Color.primary.opacity(0.5)
+        }
+    }
+
     private func action(_ label: String, symbol: String, _ callback: @escaping () -> Void) -> some View {
-        Button(action: callback) { Image(systemName: symbol).font(.system(size: 13)).frame(width: 20, height: 20) }
+        Button(action: callback) { Image(systemName: symbol).font(.system(size: 12)).frame(width: 20, height: 20) }
             .buttonStyle(.plain).foregroundStyle(.secondary)
             .help(label).accessibilityLabel(label)
     }
