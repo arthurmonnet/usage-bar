@@ -86,8 +86,7 @@ struct SettingsPanel: View {
                     accountRow(item, group: group)
                 }
             }
-            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.primary.opacity(0.03)))
-            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color.primary.opacity(0.09), lineWidth: 0.5))
+            .settingsCard()
         }
         .padding(.bottom, 14)
     }
@@ -186,8 +185,9 @@ struct SettingsPanel: View {
                 Button { _ = setup.addGroup() } label: { Label("New group", systemImage: "folder.badge.plus") }
                 Spacer()
             }
-            .buttonStyle(.link).font(.system(size: 12))
-            .padding(.bottom, 18)
+            .buttonStyle(.plain).foregroundStyle(.secondary).font(.system(size: 12))
+            .labelStyle(QuietLabelStyle())
+            .padding(.top, 2).padding(.bottom, 20)
         }
     }
 
@@ -202,8 +202,7 @@ struct SettingsPanel: View {
                     switchRow(provider)
                 }
             }
-            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.primary.opacity(0.03)))
-            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color.primary.opacity(0.09), lineWidth: 0.5))
+            .settingsCard()
         }
         .padding(.bottom, 16)
     }
@@ -266,36 +265,77 @@ struct SettingsPanel: View {
     // MARK: - General
 
     private var general: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            sectionTitle("General")
-            HStack {
-                Text("Show usage as").font(.system(size: 12))
-                Spacer()
-                Picker("Show usage as", selection: $setup.display.showsRemaining) {
-                    Text("Used").tag(false)
-                    Text("Left").tag(true)
+        VStack(alignment: .leading, spacing: 6) {
+            sectionTitle("Display")
+            VStack(spacing: 0) {
+                optionRow("Show usage as") {
+                    Picker("Show usage as", selection: $setup.display.showsRemaining) {
+                        Text("Used").tag(false)
+                        Text("Left").tag(true)
+                    }
+                    .pickerStyle(.segmented).labelsHidden().controlSize(.small).fixedSize()
                 }
-                .pickerStyle(.segmented).labelsHidden().controlSize(.small).fixedSize()
+                Divider().padding(.leading, 10)
+                optionToggle("5-hour limit in the menu bar", isOn: $setup.display.showsSession)
+                Divider().padding(.leading, 10)
+                optionToggle("5-hour limit in this panel", isOn: $setup.display.panelShowsSession)
+                Divider().padding(.leading, 10)
+                optionToggle("Other limits in this panel", isOn: $setup.display.panelShowsOtherLimits)
+                Divider().padding(.leading, 10)
+                optionToggle("Activity stats", isOn: $setup.display.panelShowsActivity)
             }
-            Toggle("Show the 5-hour limit in the menu bar", isOn: $setup.display.showsSession)
-                .toggleStyle(.checkbox).font(.system(size: 12))
-            Toggle("Show the 5-hour limit in this panel", isOn: $setup.display.panelShowsSession)
-                .toggleStyle(.checkbox).font(.system(size: 12))
-            Toggle("Show other limits in this panel", isOn: $setup.display.panelShowsOtherLimits)
-                .toggleStyle(.checkbox).font(.system(size: 12))
-            Toggle("Show activity stats", isOn: $setup.display.panelShowsActivity)
-                .toggleStyle(.checkbox).font(.system(size: 12))
-            Toggle("Open at login", isOn: $setup.openAtLogin).toggleStyle(.checkbox).font(.system(size: 12))
-            HStack(spacing: 16) {
+            .settingsCard()
+            .padding(.bottom, 10)
+            sectionTitle("App")
+            VStack(spacing: 0) {
+                optionToggle("Open at login", isOn: $setup.openAtLogin)
+            }
+            .settingsCard()
+            HStack(spacing: 14) {
                 Button("Check for updates…", action: checkForUpdates)
                 // Option-click starts over as on first launch; handy for testing the onboarding.
                 Button("Set up again…") { setUpAgain(NSEvent.modifierFlags.contains(.option)) }
             }
-            .buttonStyle(.link).font(.system(size: 12))
+            .buttonStyle(.plain).foregroundStyle(.secondary).font(.system(size: 11.5))
+            .padding(.top, 8).padding(.leading, 2)
+        }
+    }
+
+    private func optionRow<Control: View>(_ title: String, @ViewBuilder control: () -> Control) -> some View {
+        HStack {
+            Text(title).font(.system(size: 12.5))
+            Spacer(minLength: 8)
+            control()
+        }
+        .frame(minHeight: 22)
+        .padding(.horizontal, 10).padding(.vertical, 6)
+    }
+
+    private func optionToggle(_ title: String, isOn: Binding<Bool>) -> some View {
+        optionRow(title) {
+            Toggle(title, isOn: isOn).toggleStyle(.switch).controlSize(.mini).labelsHidden()
         }
     }
 
     private func sectionTitle(_ text: String) -> some View {
         Text(text).font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
+    }
+}
+
+/// A quiet inset surface for a list of rows: no outline, just a hint of fill.
+extension View {
+    func settingsCard() -> some View {
+        background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.primary.opacity(0.04)))
+    }
+}
+
+/// Icon and title close together, the icon a touch smaller.
+struct QuietLabelStyle: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 5) {
+            configuration.icon.font(.system(size: 11))
+            configuration.title
+        }
+        .contentShape(Rectangle())
     }
 }

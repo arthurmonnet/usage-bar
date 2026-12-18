@@ -550,7 +550,7 @@ private struct Aurora: View {
                 .offset(x: OnboardingView.size.width - size + 110 + offsets[1].width, y: -195 + offsets[1].height)
             blob(Color(red: 0.561, green: 0.890, blue: 0.827), size, ui.blobOpacity * (ui.dark ? 0.53 : 0.72))
                 .offset(x: 145 + offsets[2].width, y: -135 + offsets[2].height)
-            DotGrid(color: ui.dots)
+            DotGrid(color: ui.dots).opacity(0.5)
         }
         .frame(width: OnboardingView.size.width, height: OnboardingView.size.height * 0.62, alignment: .topLeading)
         .mask(LinearGradient(stops: [.init(color: .black, location: 0.25), .init(color: .clear, location: 1)],
@@ -564,7 +564,7 @@ private struct Aurora: View {
         Circle()
             .fill(RadialGradient(colors: [color, color.opacity(0)], center: .center, startRadius: 0, endRadius: size / 2))
             .frame(width: size, height: size)
-            .opacity(opacity)
+            .opacity(opacity * 0.6)
     }
 }
 
