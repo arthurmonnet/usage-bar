@@ -1,24 +1,31 @@
 import Foundation
 import CoreGraphics
 
-/// The weekly Codex window and the two Claude windows chosen for this personal build.
+/// The 5-hour and weekly windows, for every provider whose plan has them.
 enum UsagePresentation {
     static func windows(_ usage: ProviderUsage?, provider: Provider) -> [UsageWindow] {
-        let durations = provider == .codex ? [10_080] : [300, 10_080]
-        return durations.compactMap { duration in usage?.windows.first { $0.durationMinutes == duration } }
+        [sessionWindow(usage, provider: provider), weeklyWindow(usage, provider: provider)].compactMap { $0 }
     }
 
-    static func statusWindow(_ usage: ProviderUsage?, provider: Provider) -> UsageWindow? {
-        let duration = provider == .claude ? 300 : 10_080
-        return usage?.windows.first {
-            $0.durationMinutes == duration && (provider != .antigravity || isGeminiWindow($0))
+    /// The 5-hour window, when the plan has one. Antigravity's are Gemini's.
+    static func sessionWindow(_ usage: ProviderUsage?, provider: Provider) -> UsageWindow? {
+        window(usage, provider: provider, minutes: 300)
+    }
+
+    static func weeklyWindow(_ usage: ProviderUsage?, provider: Provider) -> UsageWindow? {
+        window(usage, provider: provider, minutes: 10_080)
+    }
+
+    private static func window(_ usage: ProviderUsage?, provider: Provider, minutes: Int) -> UsageWindow? {
+        usage?.windows.first {
+            $0.durationMinutes == minutes && (provider != .antigravity || isGeminiWindow($0))
         }
     }
 
-    /// True when a Claude plan reports usage but has no 5h limit (e.g. Ultra), so the slot is omitted, not shown as unknown.
+    /// True when a plan reports usage but has no 5h limit (e.g. Claude Ultra), so the slot is omitted, not shown as unknown.
     static func hasNoSessionLimit(_ usage: ProviderUsage?, provider: Provider) -> Bool {
-        guard provider == .claude, let usage, !usage.windows.isEmpty else { return false }
-        return !usage.windows.contains { $0.durationMinutes == 300 }
+        guard let usage, !usage.windows.isEmpty else { return false }
+        return sessionWindow(usage, provider: provider) == nil
     }
 
     static let claudeSignInRequired = SignInReason.claude
@@ -55,6 +62,60 @@ enum UsagePresentation {
             return "Resets in \(minutes / 60)h" + (rest == 0 ? "" : " \(rest)m")
         }
         return "Resets in \(minutes)m"
+    }
+}
+
+/// How numbers read: used or left, and whether the menu bar carries the 5-hour limit.
+struct UsageDisplay: Equatable {
+    var showsSession = true
+    var showsRemaining = false
+    /// The 5-hour rows in the panel, separate from the menu bar.
+    var panelShowsSession = true
+    /// The collapsed "Other limits" list under each account in the panel.
+    var panelShowsOtherLimits = false
+    /// The activity stats at the bottom of the panel.
+    var panelShowsActivity = true
+
+    static let sessionKey = "menu-bar-shows-session"
+    static let remainingKey = "shows-remaining"
+    static let panelSessionKey = "panel-shows-session"
+    static let otherLimitsKey = "panel-shows-other-limits"
+    static let activityKey = "panel-shows-activity"
+
+    static func load(_ defaults: UserDefaults = .standard) -> UsageDisplay {
+        UsageDisplay(showsSession: defaults.object(forKey: sessionKey) as? Bool ?? true,
+                     showsRemaining: defaults.bool(forKey: remainingKey),
+                     panelShowsSession: defaults.object(forKey: panelSessionKey) as? Bool ?? true,
+                     panelShowsOtherLimits: defaults.bool(forKey: otherLimitsKey),
+                     panelShowsActivity: defaults.object(forKey: activityKey) as? Bool ?? true)
+    }
+
+    func save(_ defaults: UserDefaults = .standard) {
+        defaults.set(showsSession, forKey: Self.sessionKey)
+        defaults.set(showsRemaining, forKey: Self.remainingKey)
+        defaults.set(panelShowsSession, forKey: Self.panelSessionKey)
+        defaults.set(panelShowsOtherLimits, forKey: Self.otherLimitsKey)
+        defaults.set(panelShowsActivity, forKey: Self.activityKey)
+    }
+
+    /// The share shown: what's used, or what's left.
+    func value(_ window: UsageWindow) -> Double {
+        let used = max(0, min(100, window.usedPercent))
+        return showsRemaining ? 100 - used : used
+    }
+
+    func text(_ window: UsageWindow) -> String { String(format: "%.0f%%", value(window)) }
+
+    /// The pace marker sits on the same scale as the bar.
+    func marker(_ pace: Double) -> Double { showsRemaining ? 100 - pace : pace }
+
+    var word: String { showsRemaining ? "left" : "used" }
+
+    /// The panel's rows: 5-hour ones only when wanted, and never all of them away.
+    func panelWindows(_ windows: [UsageWindow]) -> [UsageWindow] {
+        guard !panelShowsSession else { return windows }
+        let longer = windows.filter { $0.durationMinutes != 300 }
+        return longer.isEmpty ? windows : longer
     }
 }
 

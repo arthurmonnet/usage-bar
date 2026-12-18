@@ -26,7 +26,7 @@ if [ "${DEV_BUILD:-1}" = "1" ]; then
   DEV_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$PLIST")-dev"
   /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $DEV_VERSION" "$PLIST"
 fi
-cp assets/claude.png assets/openai.png "$BUILD/$APP/Contents/Resources/"
+cp assets/claude.png assets/openai.png assets/codex.png assets/antigravity.png assets/claude-color.png assets/codex-color.png assets/antigravity-color.png "$BUILD/$APP/Contents/Resources/"
 cp assets/AppIcon.icns "$BUILD/$APP/Contents/Resources/AppIcon.icns"
 cp bin/claude-account "$BUILD/$APP/Contents/Resources/claude-account"
 cp -R vendor/Sparkle.framework "$BUILD/$APP/Contents/Frameworks/"

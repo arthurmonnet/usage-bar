@@ -11,6 +11,7 @@ final class PanelModel: ObservableObject {
     @Published var entries: [PanelEntry] = []
     @Published var workspaces: [UsageWorkspace] = []
     @Published var menuWorkspaceID = WorkspaceStore.selected()
+    @Published var display = UsageDisplay.load()
     @Published var refreshing = false
     @Published var lastRefresh: Date?
     @Published var activity: ActivitySnapshot?
@@ -25,29 +26,50 @@ final class PanelModel: ObservableObject {
     var settings: () -> Void = {}
     var finishSettings: (_ save: Bool) -> Void = { _ in }
     var checkForUpdates: () -> Void = {}
-    var setUpAgain: () -> Void = {}
+    /// Fresh: as on first launch, from what's on this Mac.
+    var setUpAgain: (_ fresh: Bool) -> Void = { _ in }
     var signIn: (AccountProfile) -> Void = { _ in }
     var quit: () -> Void = {}
+    var selectMenuWorkspace: (String) -> Void = { _ in }
     var layoutChanged: () -> Void = {}
 }
 
 enum ProviderIcon {
+    /// The provider's mark as a template, for the menu bar and other monochrome places.
     static func image(_ provider: Provider) -> NSImage {
-        if provider == .antigravity, let symbol = NSImage(systemSymbolName: "sparkle", accessibilityDescription: nil) {
-            return symbol
+        let name: String
+        switch provider {
+        case .claude: name = "claude"
+        case .codex: name = "codex"
+        case .antigravity: name = "antigravity"
+        case .grok, .kimi: name = "openai"
         }
-        let name = provider == .claude ? "claude" : "openai"
         let image = Bundle.main.url(forResource: name, withExtension: "png")
             .flatMap { NSImage(contentsOf: $0) } ?? NSImage(size: NSSize(width: 18, height: 18))
         image.isTemplate = true
         return image
     }
 
+    /// The provider's own full-color mark, for tiles. Nil when the bundle doesn't carry it.
+    static func brand(_ provider: Provider) -> NSImage? {
+        let name: String
+        switch provider {
+        case .claude: name = "claude-color"
+        case .codex: name = "codex-color"
+        case .antigravity: name = "antigravity-color"
+        case .grok, .kimi: return nil
+        }
+        return Bundle.main.url(forResource: name, withExtension: "png").flatMap { NSImage(contentsOf: $0) }
+    }
+
+    /// Each brand's main color: Claude's clay, Codex's indigo, Antigravity's blue.
     static func tint(_ provider: Provider) -> NSColor {
-        if provider == .antigravity { return .systemBlue }
-        return provider == .claude
-            ? NSColor(srgbRed: 0.851, green: 0.467, blue: 0.341, alpha: 1)
-            : NSColor(srgbRed: 0.063, green: 0.639, blue: 0.498, alpha: 1)
+        switch provider {
+        case .claude: return NSColor(srgbRed: 0.851, green: 0.467, blue: 0.341, alpha: 1)
+        case .codex: return NSColor(srgbRed: 0.361, green: 0.42, blue: 1, alpha: 1)
+        case .antigravity: return NSColor(srgbRed: 0.192, green: 0.525, blue: 1, alpha: 1)
+        case .grok, .kimi: return NSColor(srgbRed: 0.063, green: 0.639, blue: 0.498, alpha: 1)
+        }
     }
 
     /// The tinted icon at a fixed point size, for places that draw images at their own size (menus).
@@ -59,7 +81,9 @@ enum ProviderIcon {
         }
     }
 
+    /// The full-color brand mark where there is one, else the template mark in the brand's color.
     static func panelImage(_ provider: Provider) -> NSImage {
+        if let brand = brand(provider) { return brand }
         let source = image(provider)
         let tint = tint(provider)
         let colored = NSImage(size: source.size, flipped: false) { rect in
@@ -160,12 +184,15 @@ struct UsagePanel: View {
                             workspaceSection(workspace, now: context.date)
                         }
                     }
-                    Divider()
-                    activitySection
-                    HStack(spacing: 14) {
+                    if model.display.panelShowsActivity {
+                        Divider()
+                        activitySection
+                    }
+                    HStack(spacing: 12) {
+                        if model.workspaces.count > 1 { menuBarPicker }
                         Text(updated(now: context.date))
-                            .font(.system(size: 11)).foregroundStyle(.secondary)
-                        Spacer()
+                            .font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1).fixedSize()
+                        Spacer(minLength: 0)
                         action("Refresh", symbol: "arrow.clockwise", model.refresh)
                             .disabled(model.refreshing)
                             .keyboardShortcut("r")
@@ -183,6 +210,22 @@ struct UsagePanel: View {
         }
     }
 
+    /// Which group the menu bar shows, picked where the numbers are.
+    private var menuBarPicker: some View {
+        HStack(spacing: 4) {
+            Image(systemName: "menubar.rectangle").font(.system(size: 11)).foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            Picker("Menu bar", selection: Binding(get: { model.menuWorkspaceID },
+                                                  set: { model.selectMenuWorkspace($0) })) {
+                ForEach(model.workspaces, id: \.id) { workspace in
+                    Text(workspace.name).tag(workspace.id)
+                }
+            }
+            .pickerStyle(.menu).labelsHidden().controlSize(.small).fixedSize()
+        }
+        .help("Choose the group shown in the menu bar")
+    }
+
     private func provider(_ entry: PanelEntry, now: Date) -> some View {
         VStack(alignment: .leading, spacing: 17) {
             HStack(spacing: 8) {
@@ -192,7 +235,7 @@ struct UsagePanel: View {
                 Text(entry.profile.provider == .claude ? "Claude" : "Codex")
                     .font(.system(size: 15, weight: .medium))
             }
-            let windows = UsagePresentation.windows(entry.state?.usage, provider: entry.profile.provider)
+            let windows = model.display.panelWindows(UsagePresentation.windows(entry.state?.usage, provider: entry.profile.provider))
             ForEach(windows, id: \.durationMinutes) { window in
                 quota(window, provider: entry.profile.provider, now: now)
             }
@@ -216,7 +259,7 @@ struct UsagePanel: View {
                 HStack(spacing: 6) {
                     Text(workspace.name).font(.system(size: 13, weight: .medium))
                     Image(systemName: expanded ? "chevron.down" : "chevron.right")
-                        .font(.system(size: 8, weight: .semibold)).foregroundStyle(.secondary)
+                        .font(.system(size: 8, weight: .medium)).foregroundStyle(.secondary)
                     Spacer()
                     if model.menuWorkspaceID == workspace.id {
                         Text("Menu bar").font(.system(size: 10)).foregroundStyle(.secondary)
@@ -280,11 +323,13 @@ struct UsagePanel: View {
         let primary = (usage?.windows ?? []).filter { window in
             switch provider {
             case .antigravity: return UsagePresentation.isGeminiWindow(window)
-            case .claude: return window.label == "5 hours" || window.label == "Weekly"
-            default: return window.label == "Weekly" || window.label == "Monthly credit limit"
+            case .claude: return window.durationMinutes == 300 || window.label == "Weekly"
+            default: return window.durationMinutes == 300 || window.label == "Weekly" || window.label == "Monthly credit limit"
             }
         }
         let extra = (usage?.windows ?? []).filter { window in !primary.contains(window) }
+            .filter { model.display.panelShowsSession || $0.durationMinutes != 300 }
+        let shown = model.display.panelWindows(primary)
         let expanded = expandedExtraLimits.contains(entry.id)
         return VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 6) {
@@ -297,14 +342,14 @@ struct UsagePanel: View {
                 let credits = usage?.resetCredits.map { " · \($0) resets" } ?? ""
                 Text(plan + credits).font(.system(size: 10)).foregroundStyle(.secondary)
             }
-            ForEach(Array(primary.enumerated()), id: \.offset) { _, window in
+            ForEach(Array(shown.enumerated()), id: \.offset) { _, window in
                 compactQuota(window, provider: entry.profile.provider, now: now)
             }
-            if let note = statusNote(entry.state, empty: primary.isEmpty) {
+            if let note = statusNote(entry.state, empty: shown.isEmpty) {
                 Text(note).font(.system(size: 11)).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            if !extra.isEmpty {
+            if model.display.panelShowsOtherLimits, !extra.isEmpty {
                 Button {
                     if expanded { expandedExtraLimits.remove(entry.id) }
                     else { expandedExtraLimits.insert(entry.id) }
@@ -337,21 +382,21 @@ struct UsagePanel: View {
                 ZStack(alignment: .leading) {
                     Capsule().fill(Color.primary.opacity(0.08)).frame(height: 4)
                     Capsule().fill(Color(nsColor: ProviderIcon.tint(provider)))
-                        .frame(width: geometry.size.width * max(0, min(100, window.usedPercent)) / 100, height: 4)
+                        .frame(width: geometry.size.width * model.display.value(window) / 100, height: 4)
                     if let pace {
                         Rectangle().fill(Color.secondary).frame(width: 1, height: 10)
-                            .offset(x: max(0, geometry.size.width * pace / 100 - 0.5))
+                            .offset(x: max(0, geometry.size.width * model.display.marker(pace) / 100 - 0.5))
                     }
                 }.frame(height: 22)
             }
-            Text(String(format: "%.0f%%", window.usedPercent))
+            Text(model.display.text(window))
                 .frame(width: 32, alignment: .trailing).foregroundStyle(.primary)
             Text(reset).frame(width: 49, alignment: .trailing).lineLimit(1).minimumScaleFactor(0.8)
         }
         .frame(height: 22)
         .font(.system(size: 10)).monospacedDigit().foregroundStyle(.secondary)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(window.label + String(format: ", %.0f percent used", window.usedPercent))
+        .accessibilityLabel(window.label + String(format: ", %.0f percent ", model.display.value(window)) + model.display.word)
         .help(UsagePresentation.reset(window, now: now) + (pace.map { String(format: " · Pace %.0f%%", $0) } ?? ""))
     }
 
@@ -365,9 +410,9 @@ struct UsagePanel: View {
                     model.layoutChanged()
                 } label: {
                     HStack(spacing: 5) {
-                        Text(title).font(.system(size: 13, weight: .semibold))
+                        Text(title).font(.system(size: 13, weight: .medium))
                         Image(systemName: activityExpanded ? "chevron.down" : "chevron.right")
-                            .font(.system(size: 8, weight: .semibold)).foregroundStyle(.secondary)
+                            .font(.system(size: 8, weight: .medium)).foregroundStyle(.secondary)
                     }.contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -459,7 +504,7 @@ struct UsagePanel: View {
                 } ?? "—")
             }.frame(width: 100, alignment: .trailing)
         }
-        .font(.system(size: 12, weight: total ? .semibold : .regular))
+        .font(.system(size: 12, weight: total ? .medium : .regular))
         .monospacedDigit()
         .frame(height: 22)
         .help(value.map { title + " · " + (unassigned ? "Local records have missing or conflicting account identities. Included in Total. " : "") + $0.help
@@ -472,7 +517,7 @@ struct UsagePanel: View {
             HStack {
                 Text(window.durationMinutes == 300 ? "5-hour limit" : "Weekly limit")
                 Spacer()
-                Text(String(format: "%.0f%%", window.usedPercent))
+                Text(model.display.text(window) + (model.display.showsRemaining ? " left" : ""))
                     .fontWeight(.medium).monospacedDigit()
             }.font(.system(size: 13))
             let pace = UsagePresentation.pace(window, now: now)
@@ -480,16 +525,16 @@ struct UsagePanel: View {
                 ZStack(alignment: .leading) {
                     Capsule().fill(Color.primary.opacity(0.08)).frame(height: 5)
                     Capsule().fill(Color(nsColor: ProviderIcon.tint(provider)))
-                        .frame(width: geometry.size.width * max(0, min(100, window.usedPercent)) / 100, height: 5)
+                        .frame(width: geometry.size.width * model.display.value(window) / 100, height: 5)
                     if let pace {
                         Rectangle().fill(Color.secondary).frame(width: 1, height: 11)
-                            .offset(x: max(0, geometry.size.width * pace / 100 - 0.5))
+                            .offset(x: max(0, geometry.size.width * model.display.marker(pace) / 100 - 0.5))
                     }
                 }.frame(height: 11)
             }.frame(height: 11)
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel("Usage")
-                .accessibilityValue(String(format: "%.0f percent used", window.usedPercent))
+                .accessibilityValue(String(format: "%.0f percent ", model.display.value(window)) + model.display.word)
             HStack {
                 Text(UsagePresentation.reset(window, now: now))
                 Spacer()

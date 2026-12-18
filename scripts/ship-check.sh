@@ -8,7 +8,7 @@ export SWIFT_MODULE_CACHE_PATH="${TMPDIR:-/tmp}/usage-bar-swift-cache"
 sh -n build.sh install.sh release.sh fetch-sparkle.sh scripts/generate-icon.sh scripts/activity-index-bench.sh bin/claude-account
 [ -d vendor/Sparkle.framework ] || ./fetch-sparkle.sh
 xcrun swiftc -typecheck -F vendor Sources/*.swift
-xcrun swiftc -O Sources/Models.swift Sources/Workspaces.swift Sources/WorkspaceUsage.swift Sources/Activity.swift Sources/ModelPrices.swift Sources/Usage.swift Sources/Store.swift Sources/Accounts.swift Sources/AccountSetup.swift Tests/WorkspaceTests.swift -o "${TMPDIR:-/tmp}/usage-bar-workspace-tests"
+xcrun swiftc -O Sources/Models.swift Sources/Workspaces.swift Sources/WorkspaceUsage.swift Sources/Activity.swift Sources/ModelPrices.swift Sources/Usage.swift Sources/Store.swift Sources/Presentation.swift Sources/Accounts.swift Sources/AccountSetup.swift Tests/WorkspaceTests.swift -o "${TMPDIR:-/tmp}/usage-bar-workspace-tests"
 "${TMPDIR:-/tmp}/usage-bar-workspace-tests"
 xcrun swiftc -O Sources/Models.swift Sources/Workspaces.swift Sources/Activity.swift Sources/ModelPrices.swift Tests/ActivityTests.swift -o "${TMPDIR:-/tmp}/usage-bar-activity-tests"
 xcrun swiftc -D NEW_INDEX Sources/Models.swift Sources/Workspaces.swift Sources/Activity.swift Sources/ModelPrices.swift Tests/ActivityIndexBench.swift -o "${TMPDIR:-/tmp}/usage-bar-activity-index-bench"

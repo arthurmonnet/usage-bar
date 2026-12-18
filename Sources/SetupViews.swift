@@ -9,19 +9,52 @@ struct ProviderTile: View {
     var muted = false
 
     var body: some View {
-        RoundedRectangle(cornerRadius: size * 0.26, style: .continuous)
-            .fill(muted ? Color.primary.opacity(0.06) : Color(nsColor: ProviderIcon.tint(provider)).opacity(0.14))
+        BrandTile(provider: provider, size: size, muted: muted)
+    }
+}
+
+/// The provider's own mark on a plain white tile, the way an app icon sits in a list.
+struct BrandTile: View {
+    let provider: Provider
+    var size: CGFloat = 30
+    var muted = false
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: size * 0.25, style: .continuous)
+        shape.fill(Color.white)
+            .overlay(shape.strokeBorder(Color.black.opacity(0.1), lineWidth: 0.5))
+            .overlay { logo.padding(size * (provider == .codex ? 0.16 : 0.2)) }
             .frame(width: size, height: size)
-            .overlay {
-                if muted {
-                    Image(nsImage: ProviderIcon.image(provider)).renderingMode(.template).resizable()
-                        .foregroundStyle(.secondary).frame(width: size * 0.55, height: size * 0.55)
-                } else {
-                    Image(nsImage: ProviderIcon.panelImage(provider)).renderingMode(.original).resizable()
-                        .frame(width: size * 0.55, height: size * 0.55)
-                }
-            }
+            .shadow(color: .black.opacity(0.06), radius: 1, y: 0.5)
+            .saturation(muted ? 0 : 1)
+            .opacity(muted ? 0.5 : 1)
             .accessibilityHidden(true)
+    }
+
+    @ViewBuilder private var logo: some View {
+        if let image = ProviderIcon.brand(provider) {
+            Image(nsImage: image).resizable().interpolation(.high).scaledToFit()
+        } else {
+            Image(nsImage: ProviderIcon.panelImage(provider)).resizable().scaledToFit()
+        }
+    }
+}
+
+/// The provider's own mark without a tile, for inline use.
+struct BrandMark: View {
+    let provider: Provider
+    var size: CGFloat = 12
+
+    var body: some View {
+        Group {
+            if let image = ProviderIcon.brand(provider) {
+                Image(nsImage: image).resizable().interpolation(.high).scaledToFit()
+            } else {
+                Image(nsImage: ProviderIcon.panelImage(provider)).resizable().scaledToFit()
+            }
+        }
+        .frame(width: size, height: size)
+        .accessibilityHidden(true)
     }
 }
 
