@@ -47,6 +47,51 @@ enum SignInStatus {
     }
 }
 
+/// The email an account is signed in with, read from the provider's own files. Never touches the Keychain.
+enum AccountEmail {
+    static func read(_ provider: Provider, home: String,
+                     userHome: URL = FileManager.default.homeDirectoryForCurrentUser) -> String? {
+        switch provider {
+        case .claude:
+            // Claude Code keeps the default profile's settings next to the folder, not inside it.
+            let folder = URL(fileURLWithPath: home).standardizedFileURL
+            var files = [folder.appendingPathComponent(".claude.json")]
+            if folder.path == userHome.appendingPathComponent(".claude").standardizedFileURL.path {
+                files.insert(userHome.appendingPathComponent(".claude.json"), at: 0)
+            }
+            for file in files {
+                guard let json = jsonObject(file),
+                      let email = (json["oauthAccount"] as? [String: Any])?["emailAddress"] as? String,
+                      !email.isEmpty else { continue }
+                return email
+            }
+            return nil
+        case .codex:
+            guard let json = jsonObject(URL(fileURLWithPath: home).appendingPathComponent("auth.json")),
+                  let token = (json["tokens"] as? [String: Any])?["id_token"] as? String else { return nil }
+            return jwtClaim("email", in: token)
+        case .antigravity, .grok, .kimi:
+            return nil
+        }
+    }
+
+    static func jwtClaim(_ name: String, in token: String) -> String? {
+        let parts = token.split(separator: ".")
+        guard parts.count >= 2 else { return nil }
+        var payload = parts[1].replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+        payload += String(repeating: "=", count: (4 - payload.count % 4) % 4)
+        guard let data = Data(base64Encoded: payload),
+              let claims = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let value = claims[name] as? String, !value.isEmpty else { return nil }
+        return value
+    }
+
+    private static func jsonObject(_ url: URL) -> [String: Any]? {
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+    }
+}
+
 /// Signs one account in: the provider's own browser login, run in the background, watched until it lands.
 final class SignInSession: ObservableObject {
     enum Phase: Equatable { case idle, waiting, signedIn, failed(String) }

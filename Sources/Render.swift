@@ -30,7 +30,7 @@ enum Render {
 
     /// Visible empty-state glyph for first run / no accounts — template so it follows menu-bar tint.
     static func emptyStatusIcon() -> NSImage {
-        let font = NSFont.systemFont(ofSize: 11, weight: .semibold)
+        let font = NSFont.systemFont(ofSize: 11, weight: .medium)
         let text = NSAttributedString(string: "Usage", attributes: [
             .font: font,
             .foregroundColor: NSColor.black,
@@ -88,8 +88,9 @@ enum Render {
         return 1 - elapsed / 100
     }
 
-    static func claudeSessionIcon(_ window: UsageWindow?, now: Date = Date()) -> NSImage {
-        let logo = ProviderIcon.image(.claude)
+    /// The provider's mark inside a ring that empties as the 5-hour window runs out.
+    static func sessionIcon(_ provider: Provider, window: UsageWindow?, now: Date = Date()) -> NSImage {
+        let logo = ProviderIcon.image(provider)
         let remaining = sessionResetFraction(window, now: now)
         let image = NSImage(size: NSSize(width: 22, height: 22), flipped: false) { _ in
             if let remaining {
@@ -114,38 +115,31 @@ enum Render {
 
     /// One line, template-tinted by macOS for the actual menu-bar background.
     static func statusSummary(_ entries: [(provider: Provider, state: UsageState?)],
+                              display: UsageDisplay = UsageDisplay(),
                               now: Date = Date()) -> NSImage {
         let text = NSMutableAttributedString()
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .medium), .foregroundColor: NSColor.black,
+        ]
         for (index, entry) in entries.enumerated() {
             if index > 0 { text.append(NSAttributedString(string: "    ")) }
+            let usage = entry.state?.usage
+            let session = display.showsSession ? UsagePresentation.sessionWindow(usage, provider: entry.provider) : nil
+            let weekly = UsagePresentation.weeklyWindow(usage, provider: entry.provider)
             let attachment = NSTextAttachment()
-            if entry.provider == .claude {
-                let session = UsagePresentation.statusWindow(entry.state?.usage, provider: .claude)
-                attachment.image = claudeSessionIcon(session, now: now)
+            if let session {
+                attachment.image = sessionIcon(entry.provider, window: session, now: now)
                 attachment.bounds = NSRect(x: 0, y: -6, width: 22, height: 22)
             } else {
                 attachment.image = ProviderIcon.image(entry.provider)
                 attachment.bounds = NSRect(x: 0, y: -3, width: 16, height: 16)
             }
             text.append(NSAttributedString(attachment: attachment))
-            let noSession = UsagePresentation.hasNoSessionLimit(entry.state?.usage, provider: entry.provider)
             let stale = entry.state?.isStale == true ? "~" : ""
-            if !noSession {
-                let window = UsagePresentation.statusWindow(entry.state?.usage, provider: entry.provider)
-                let value = window.map { String(format: "%.0f%%", $0.usedPercent) } ?? "—"
-                text.append(NSAttributedString(string: " \(value)\(stale)", attributes: [
-                    .font: NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .medium),
-                    .foregroundColor: NSColor.black,
-                ]))
-            }
-            if entry.provider == .claude {
-                let weekly = entry.state?.usage?.windows.first { $0.durationMinutes == 10_080 }
-                let value = weekly.map { String(format: "%.0f%%", $0.usedPercent) } ?? "—"
-                if !noSession { text.append(separator()) }
-                text.append(NSAttributedString(string: "\(noSession ? " " : "")\(value)\(stale)", attributes: [
-                    .font: NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .medium),
-                    .foregroundColor: NSColor.black,
-                ]))
+            let values = [session, weekly].compactMap { $0 }.map(display.text)
+            for (position, value) in (values.isEmpty ? ["—"] : values).enumerated() {
+                if position > 0 { text.append(separator()) }
+                text.append(NSAttributedString(string: (position == 0 ? " " : "") + value + stale, attributes: attributes))
             }
         }
         let size = text.size()
@@ -199,7 +193,7 @@ enum Render {
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineSpacing = 3
         result.append(NSAttributedString(string: profile.name, attributes: [
-            .font: NSFont.systemFont(ofSize: 13, weight: .semibold),
+            .font: NSFont.systemFont(ofSize: 13, weight: .medium),
             .foregroundColor: NSColor.labelColor, .paragraphStyle: paragraph,
         ]))
 

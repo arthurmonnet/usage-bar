@@ -1,23 +1,20 @@
 import AppKit
 import SwiftUI
 
-/// First launch, in the same sheet as Canvas Review's onboarding: soft lights over a dot grid, a
-/// picture across the top, the words and one card under it, and a footer that stays put while the
-/// steps slide past each other.
+/// First launch, in the same sheet as Canvas Review's onboarding: soft lights over a dot grid, the
+/// words and one card under them, and a footer that stays put while the steps slide past each other.
 struct OnboardingView: View {
     enum Step: Int, Comparable {
-        case welcome, accounts, add, groups
+        case accounts, add, groups, display
         static func < (a: Step, b: Step) -> Bool { a.rawValue < b.rawValue }
-        var dot: Int { self == .welcome ? 0 : self == .groups ? 2 : 1 }
+        var dot: Int { self == .display ? 2 : self == .groups ? 1 : 0 }
     }
 
-    static let size = CGSize(width: 480, height: 520)
+    static let size = CGSize(width: 480, height: 460)
 
     @ObservedObject var setup: AccountSetup
-    /// Latest usage per account folder ("claude:/Users/…"), for the menu bar preview.
-    var preview: [String: String] = [:]
     var finish: (_ applied: Bool) -> Void
-    @State var step: Step = .welcome
+    @State var step: Step = .accounts
     @State private var forward = true
     @StateObject private var draft = AddDraft()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -32,10 +29,10 @@ struct OnboardingView: View {
             ZStack {
                 Group {
                     switch step {
-                    case .welcome: welcome
                     case .accounts: accounts
                     case .add: add
                     case .groups: groups
+                    case .display: display
                     }
                 }
                 .padding(.horizontal, 40)
@@ -52,6 +49,7 @@ struct OnboardingView: View {
         .environment(\.onbPalette, ui)
         .foregroundStyle(ui.text)
         .clipped()
+        .ignoresSafeArea()
     }
 
     private var transition: AnyTransition {
@@ -67,43 +65,31 @@ struct OnboardingView: View {
 
     // MARK: - Steps
 
-    private var welcome: some View {
-        StepLayout(hero: { WelcomeDemo() }) {
-            VStack(spacing: 0) {
-                Text("Welcome to Usage Bar").font(.system(size: 12)).foregroundStyle(ui.text2).rise(1)
-                    .padding(.bottom, 6)
-                title("Your AI limits, in the menu bar").rise(1)
-                lede("Claude, Codex and Antigravity usage for every account on this Mac. Your logins never leave it.").rise(2)
-            }
-        }
-    }
-
     private var accounts: some View {
         let shown = setup.items
-        return StepLayout(hero: { AccountsHero(items: shown) }) {
-            VStack(spacing: 0) {
-                title(shown.isEmpty ? "Add your first account" : shown.count == 1 ? "We found 1 account" : "We found \(shown.count) accounts").rise(1)
-                lede(shown.isEmpty ? "Usage Bar shows the limits of the accounts you add." : "Name each one the way you think about it.").rise(2)
-                if !shown.isEmpty {
-                    OnbCard {
-                        ScrollView {
-                            VStack(spacing: 0) {
-                                ForEach(Array(shown.enumerated()), id: \.element.id) { index, item in
-                                    OnbRow(divider: index > 0) { accountRow(item) }
-                                }
+        return StepLayout {
+            title(shown.isEmpty ? "Add your first account" : shown.count == 1 ? "We found 1 account" : "We found \(shown.count) accounts").rise(1)
+            lede(shown.isEmpty ? "Usage Bar shows the limits of the accounts you add." : "Name each one the way you think about it.").rise(2)
+            if !shown.isEmpty {
+                OnbCard {
+                    ScrollView {
+                        VStack(spacing: 0) {
+                            ForEach(Array(shown.enumerated()), id: \.element.id) { index, item in
+                                OnbRow(divider: index > 0) { accountRow(item) }
                             }
                         }
-                        .frame(maxHeight: 210)
-                        .fixedSize(horizontal: false, vertical: true)
                     }
-                    .padding(.top, 18).rise(3)
+                    .scrollIndicators(.never)
+                    .frame(maxHeight: 218)
+                    .fixedSize(horizontal: false, vertical: true)
                 }
-                Button { go(.add) } label: {
-                    Label("Add another account", systemImage: "plus")
-                }
-                .buttonStyle(OnbTextButton(small: true))
-                .padding(.top, 8).rise(4)
+                .padding(.top, 20).rise(3)
             }
+            Button { go(.add) } label: {
+                Label("Add another account", systemImage: "plus")
+            }
+            .buttonStyle(OnbTextButton(small: true))
+            .padding(.top, 8).rise(4)
         }
         .onAppear { setup.refreshStatus() }
     }
@@ -114,7 +100,7 @@ struct OnboardingView: View {
             BrandTile(provider: item.provider, size: 30, muted: !item.enabled)
             VStack(alignment: .leading, spacing: 1) {
                 if let index = setup.binding(item.id) {
-                    InlineNameField(placeholder: "Label", text: $setup.items[index].label, size: 13.5, weight: .semibold)
+                    InlineNameField(placeholder: "Label", text: $setup.items[index].label, size: 13.5, weight: .medium)
                 }
                 AccountMeta(item: item, session: session)
             }
@@ -134,52 +120,38 @@ struct OnboardingView: View {
     }
 
     private var add: some View {
-        StepLayout(hero: { ProvidersHero(selected: draft.provider) }) {
-            VStack(spacing: 0) {
-                title("Add an account").rise(1)
-                lede("Each account gets its own profile, so you stay signed in to all of them.").rise(2)
-                AddFields(setup: setup, draft: draft).padding(.top, 18).rise(3)
-                AddHint(setup: setup, draft: draft).padding(.top, 10).rise(4)
-            }
+        StepLayout {
+            title("Add an account").rise(1)
+            lede("Each account gets its own profile, so you stay signed in to all of them.").rise(2)
+            AddFields(setup: setup, draft: draft).padding(.top, 20).rise(3)
+            AddHint(setup: setup, draft: draft).padding(.top, 10).rise(4)
         }
     }
 
     private var groups: some View {
-        StepLayout(hero: { MenuBarHero(profiles: menuBarPreview) }) {
-            VStack(spacing: 0) {
-                title("Choose what the menu bar shows").rise(1)
-                lede("Groups keep accounts side by side. One group sits in the menu bar.").rise(2)
-                OnbCard {
-                    ScrollView {
-                        VStack(spacing: 0) {
-                            ForEach(Array(setup.groups.enumerated()), id: \.element.id) { index, group in
-                                OnbRow(divider: index > 0, minHeight: 56, inset: 14) { groupRow(group) }
-                            }
+        StepLayout {
+            title("Choose what the menu bar shows").rise(1)
+            lede("Groups keep accounts side by side. Drag an account to reorder or move it. One group sits in the menu bar.").rise(2)
+            OnbCard {
+                ScrollView {
+                    VStack(spacing: 0) {
+                        ForEach(Array(setup.groups.enumerated()), id: \.element.id) { index, group in
+                            GroupDropRow(divider: index > 0) { id in
+                                withAnimation(.easeOut(duration: 0.2)) { setup.move(id, to: group.id) }
+                            } content: { groupRow(group) }
                         }
                     }
-                    .frame(maxHeight: 190)
-                    .fixedSize(horizontal: false, vertical: true)
                 }
-                .padding(.top, 18).rise(3)
-                HStack(spacing: 14) {
-                    Button { withAnimation(.easeOut(duration: 0.2)) { _ = setup.addGroup() } } label: {
-                        Label("New group", systemImage: "plus")
-                    }
-                    .buttonStyle(OnbTextButton(small: true))
-                    HStack(spacing: 7) {
-                        Text("Open at login").font(.system(size: 12)).foregroundStyle(ui.text2)
-                        Toggle("Open at login", isOn: $setup.openAtLogin).toggleStyle(OnbSwitch(small: true)).labelsHidden()
-                    }
-                }
-                .padding(.top, 8).rise(4)
+                .scrollIndicators(.never)
+                .frame(maxHeight: 190)
+                .fixedSize(horizontal: false, vertical: true)
             }
-        }
-    }
-
-    private var menuBarPreview: [(Provider, String)] {
-        guard let group = setup.groups.first(where: { $0.id == setup.menuBarGroup }) else { return [] }
-        return setup.items(in: group).map { item in
-            (item.provider, preview["\(item.provider.rawValue):\(item.home)"] ?? "—")
+            .padding(.top, 20).rise(3)
+            Button { withAnimation(.easeOut(duration: 0.2)) { _ = setup.addGroup() } } label: {
+                Label("New group", systemImage: "plus")
+            }
+            .buttonStyle(OnbTextButton(small: true))
+            .padding(.top, 8).rise(4)
         }
     }
 
@@ -188,10 +160,10 @@ struct OnboardingView: View {
         return HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
                 if let index = setup.groups.firstIndex(where: { $0.id == group.id }) {
-                    InlineNameField(placeholder: "Group name", text: $setup.groups[index].name, size: 13.5, weight: .semibold)
+                    InlineNameField(placeholder: "Group name", text: $setup.groups[index].name, size: 13.5, weight: .medium)
                 }
-                FlowChips(items: setup.items(in: group), groups: setup.groups, current: group.id) { id, target in
-                    withAnimation(.easeOut(duration: 0.2)) { setup.move(id, to: target) }
+                FlowChips(items: setup.items(in: group), groups: setup.groups, current: group.id) { id, target, before in
+                    withAnimation(.easeOut(duration: 0.2)) { setup.move(id, to: target, before: before) }
                 }
             }
             .padding(.vertical, 10)
@@ -204,10 +176,51 @@ struct OnboardingView: View {
         }
     }
 
+    private var display: some View {
+        StepLayout {
+            title("How should usage read?").rise(1)
+            lede("You can change these later in Settings.").rise(2)
+            OnbCard {
+                VStack(spacing: 0) {
+                    OnbRow(divider: false, inset: 14) {
+                        HStack(spacing: 12) {
+                            optionText("Show usage as", detail: setup.display.showsRemaining ? "What's left before each limit" : "How much of each limit is used")
+                            Spacer(minLength: 8)
+                            OnbSegments(options: [(false, "Used"), (true, "Left")], selection: $setup.display.showsRemaining)
+                        }
+                    }
+                    OnbRow(divider: true, inset: 14) {
+                        HStack(spacing: 12) {
+                            optionText("5-hour limit", detail: "Next to the weekly one, when a plan has it")
+                            Spacer(minLength: 8)
+                            Toggle("Show the 5-hour limit in the menu bar", isOn: $setup.display.showsSession)
+                                .toggleStyle(OnbSwitch()).labelsHidden()
+                        }
+                    }
+                    OnbRow(divider: true, inset: 14) {
+                        HStack(spacing: 12) {
+                            optionText("Open at login", detail: "Start Usage Bar when you log in")
+                            Spacer(minLength: 8)
+                            Toggle("Open at login", isOn: $setup.openAtLogin).toggleStyle(OnbSwitch()).labelsHidden()
+                        }
+                    }
+                }
+            }
+            .padding(.top, 20).rise(3)
+        }
+    }
+
+    private func optionText(_ title: String, detail: String) -> some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text(title).font(.system(size: 13.5, weight: .medium))
+            Text(detail).font(.system(size: 12)).foregroundStyle(ui.text2).lineLimit(1)
+        }
+    }
+
     // MARK: - Type
 
     private func title(_ text: String) -> some View {
-        Text(text).font(.system(size: 22, weight: .semibold)).tracking(-0.45)
+        Text(text).font(.system(size: 22, weight: .medium)).tracking(-0.4)
             .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
     }
 
@@ -223,7 +236,7 @@ struct OnboardingView: View {
         HStack {
             Spacer()
             Button { draft.session?.stop(); finish(false) } label: {
-                Image(systemName: "xmark").font(.system(size: 10, weight: .semibold)).frame(width: 26, height: 26)
+                Image(systemName: "xmark").font(.system(size: 10, weight: .medium)).frame(width: 26, height: 26)
             }
             .buttonStyle(OnbCloseButton())
             .help("Close")
@@ -235,10 +248,10 @@ struct OnboardingView: View {
     private var footer: some View {
         ZStack {
             OnbDots(count: 3, index: step.dot) { page in
-                go(page == 0 ? .welcome : page == 1 ? .accounts : .groups)
+                go(page == 0 ? .accounts : page == 1 ? .groups : .display)
             }
             HStack(spacing: 10) {
-                if step == .welcome {
+                if step == .accounts {
                     Button("Skip") { finish(false) }.buttonStyle(OnbTextButton())
                 } else {
                     Button { back() } label: { Image(systemName: "arrow.left").font(.system(size: 13, weight: .medium)) }
@@ -257,9 +270,6 @@ struct OnboardingView: View {
 
     @ViewBuilder private var primary: some View {
         switch step {
-        case .welcome:
-            Button { go(.accounts) } label: { OnbLabel("Get started", arrow: true) }
-                .buttonStyle(OnbPrimaryButton()).keyboardShortcut(.defaultAction)
         case .accounts:
             Button { go(.groups) } label: { OnbLabel("Continue", arrow: true) }
                 .buttonStyle(OnbPrimaryButton()).keyboardShortcut(.defaultAction)
@@ -267,6 +277,9 @@ struct OnboardingView: View {
         case .add:
             AddPrimary(setup: setup, draft: draft) { go(.accounts) }
         case .groups:
+            Button { go(.display) } label: { OnbLabel("Continue", arrow: true) }
+                .buttonStyle(OnbPrimaryButton()).keyboardShortcut(.defaultAction)
+        case .display:
             Button { finish(true) } label: { OnbLabel("Finish", arrow: false) }
                 .buttonStyle(OnbPrimaryButton()).keyboardShortcut(.defaultAction)
         }
@@ -274,10 +287,10 @@ struct OnboardingView: View {
 
     private func back() {
         switch step {
-        case .welcome: break
-        case .accounts: go(.welcome)
+        case .accounts: break
         case .add: draft.reset(); go(.accounts)
         case .groups: go(.accounts)
+        case .display: go(.groups)
         }
     }
 }
@@ -369,7 +382,7 @@ private struct AddFields: View {
             withAnimation(.easeOut(duration: 0.18)) { draft.provider = option }
         } label: {
             HStack(spacing: 5) {
-                Image(nsImage: ProviderIcon.panelImage(option)).renderingMode(.original).resizable().frame(width: 12, height: 12)
+                BrandMark(provider: option, size: 12)
                 Text(option == .claude ? "Claude" : option.title).font(.system(size: 12.5, weight: .medium))
             }
             .padding(.horizontal, 10).frame(height: 24)
@@ -441,7 +454,7 @@ private struct AddPrimary: View {
                     Text("Waiting")
                 } else {
                     Text("Sign in with \(draft.providerSignIn)")
-                    Image(systemName: "arrow.right").font(.system(size: 12, weight: .semibold))
+                    Image(systemName: "arrow.right").font(.system(size: 12, weight: .medium))
                 }
             }
         }
@@ -468,6 +481,8 @@ private struct AccountMeta: View {
                 SessionMeta(session: session)
             } else if !item.enabled {
                 Text("Off").foregroundStyle(ui.text2)
+            } else if let email = item.email {
+                Text(email).foregroundStyle(ui.text2).truncationMode(.middle).help(email)
             } else if item.signedIn == true {
                 Text(item.plan.map { "Signed in · \($0)" } ?? "Signed in").foregroundStyle(ui.ok)
             } else if item.signedIn == false {
@@ -498,220 +513,18 @@ private struct SessionMeta: View {
     }
 }
 
-// MARK: - Heroes
-
-/// The menu bar with Usage Bar's item, and its panel dropping open under it.
-private struct WelcomeDemo: View {
-    @Environment(\.onbPalette) private var ui
-    @State private var open = false
-    @State private var filled = false
-
-    var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 12) {
-                Image(systemName: "applelogo").font(.system(size: 11.5)).foregroundStyle(ui.text2)
-                Spacer()
-                HStack(spacing: 10) {
-                    item(.claude, "14%", "23%")
-                    item(.codex, "41%", nil)
-                }
-                .padding(.horizontal, 8).frame(height: 20)
-                .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(ui.text.opacity(open ? 0.1 : 0)))
-                Image(systemName: "wifi").font(.system(size: 10.5, weight: .medium)).foregroundStyle(ui.text2)
-                Text("10:41").font(.system(size: 11.5, weight: .medium)).foregroundStyle(ui.text2)
-            }
-            .padding(.horizontal, 14).frame(height: 26)
-            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(ui.glass)
-                .shadow(color: .black.opacity(0.05), radius: 6, y: 2))
-            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(ui.edge, lineWidth: 0.5))
-            HStack {
-                Spacer()
-                VStack(alignment: .leading, spacing: 9) {
-                    bar("Claude · Work", "5h", 0.14, .claude)
-                    bar("Claude · Work", "Weekly", 0.23, .claude)
-                    bar("Codex · Work", "Weekly", 0.41, .codex)
-                }
-                .padding(12)
-                .frame(width: 210)
-                .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(ui.glass)
-                    .shadow(color: .black.opacity(0.08), radius: 14, y: 6))
-                .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(ui.edge, lineWidth: 0.5))
-                .padding(.trailing, 36)
-                .opacity(open ? 1 : 0)
-                .offset(y: open ? 0 : -6)
-                .scaleEffect(open ? 1 : 0.97, anchor: .topTrailing)
-            }
-            .padding(.top, 6)
-        }
-        .padding(.horizontal, 22)
-        .onAppear {
-            withAnimation(.spring(response: 0.5, dampingFraction: 0.85).delay(0.45)) { open = true }
-            withAnimation(.easeOut(duration: 0.9).delay(0.7)) { filled = true }
-        }
-    }
-
-    private func item(_ provider: Provider, _ first: String, _ second: String?) -> some View {
-        HStack(spacing: 4) {
-            Image(nsImage: ProviderIcon.panelImage(provider)).renderingMode(.original).resizable().frame(width: 11, height: 11)
-            UsageValues(text: second.map { "\(first) | \($0)" } ?? first, size: 11.5)
-        }
-    }
-
-    private func bar(_ name: String, _ window: String, _ value: Double, _ provider: Provider) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 4) {
-                Text(name).font(.system(size: 10.5, weight: .semibold))
-                Text(window).font(.system(size: 10.5)).foregroundStyle(ui.text2)
-                Spacer()
-                Text("\(Int(value * 100))%").font(.system(size: 10.5, weight: .medium)).monospacedDigit().foregroundStyle(ui.text2)
-            }
-            GeometryReader { proxy in
-                ZStack(alignment: .leading) {
-                    Capsule().fill(ui.field)
-                    Capsule().fill(Color(nsColor: ProviderIcon.tint(provider)))
-                        .frame(width: max(4, proxy.size.width * (filled ? value : 0)))
-                }
-            }
-            .frame(height: 4)
-        }
-    }
-}
-
-/// Usage Bar at the top, the services found on this Mac under it, each with its state.
-private struct AccountsHero: View {
-    let items: [AccountSetup.Item]
-    @Environment(\.onbPalette) private var ui
-    @State private var shown = false
-
-    private var providers: [Provider] {
-        let all = items.map(\.provider)
-        let present = WorkspaceStore.setupProviders.filter(all.contains)
-        return present.isEmpty ? WorkspaceStore.setupProviders : present
-    }
-
-    var body: some View {
-        let spread: CGFloat = 92
-        let list = providers
-        ZStack {
-            Canvas { context, size in
-                let top = CGPoint(x: size.width / 2, y: 44)
-                for index in list.indices {
-                    let x = size.width / 2 + (CGFloat(index) - CGFloat(list.count - 1) / 2) * spread
-                    var path = Path()
-                    path.move(to: top)
-                    path.addCurve(to: CGPoint(x: x, y: 76), control1: CGPoint(x: top.x, y: 62), control2: CGPoint(x: x, y: 56))
-                    context.stroke(path, with: .color(ui.accent.opacity(0.35)), style: StrokeStyle(lineWidth: 1.2, lineCap: .round, dash: [2, 3]))
-                }
-            }
-            .opacity(shown ? 1 : 0)
-            AppIconView(size: 52).offset(y: -26)
-            HStack(spacing: spread - 44) {
-                ForEach(Array(list.enumerated()), id: \.offset) { index, provider in
-                    BrandTile(provider: provider, size: 44)
-                        .overlay(alignment: .bottomTrailing) { badge(provider) }
-                        .opacity(shown ? 1 : 0)
-                        .offset(y: shown ? 0 : 6)
-                        .animation(.spring(response: 0.5, dampingFraction: 0.8).delay(0.25 + Double(index) * 0.07), value: shown)
-                }
-            }
-            .offset(y: 34)
-        }
-        .frame(height: 132)
-        .onAppear { withAnimation(.easeOut(duration: 0.5).delay(0.2)) { shown = true } }
-    }
-
-    @ViewBuilder private func badge(_ provider: Provider) -> some View {
-        let mine = items.filter { $0.provider == provider && $0.enabled }
-        if !mine.isEmpty {
-            let ready = mine.allSatisfy { $0.signedIn != false }
-            Circle().fill(ui.panel).frame(width: 17, height: 17)
-                .overlay(Circle().fill(ready ? ui.okBg : ui.warnBg).padding(1.5))
-                .overlay(Image(systemName: ready ? "checkmark" : "lock.fill").font(.system(size: 7.5, weight: .bold))
-                    .foregroundStyle(ready ? ui.ok : ui.warn))
-                .offset(x: 5, y: 5)
-        }
-    }
-}
-
-/// The three services, the chosen one forward.
-private struct ProvidersHero: View {
-    let selected: Provider
-    @State private var shown = false
-
-    var body: some View {
-        HStack(spacing: 22) {
-            ForEach(WorkspaceStore.setupProviders, id: \.self) { provider in
-                let on = provider == selected
-                BrandTile(provider: provider, size: on ? 60 : 44)
-                    .opacity(on ? 1 : 0.45)
-                    .saturation(on ? 1 : 0.4)
-                    .shadow(color: Color(nsColor: ProviderIcon.tint(provider)).opacity(on ? 0.3 : 0), radius: 14, y: 6)
-            }
-        }
-        .animation(.spring(response: 0.42, dampingFraction: 0.78), value: selected)
-        .frame(height: 132)
-        .opacity(shown ? 1 : 0)
-        .offset(y: shown ? 0 : 6)
-        .onAppear { withAnimation(.spring(response: 0.5, dampingFraction: 0.85).delay(0.1)) { shown = true } }
-    }
-}
-
-/// The menu bar as it will read, with the chosen group's accounts.
-private struct MenuBarHero: View {
-    let profiles: [(Provider, String)]
-    @Environment(\.onbPalette) private var ui
-    @State private var shown = false
-
-    var body: some View {
-        HStack(spacing: 14) {
-            Image(systemName: "applelogo").font(.system(size: 13)).foregroundStyle(ui.text2)
-            Text("Finder").font(.system(size: 12.5, weight: .semibold)).foregroundStyle(ui.text2)
-            Spacer()
-            HStack(spacing: 12) {
-                if profiles.isEmpty {
-                    Text("No accounts in this group").font(.system(size: 12)).foregroundStyle(ui.text2)
-                }
-                ForEach(Array(profiles.enumerated()), id: \.offset) { _, entry in
-                    HStack(spacing: 4) {
-                        Image(nsImage: ProviderIcon.panelImage(entry.0)).renderingMode(.original).resizable().frame(width: 12, height: 12)
-                        UsageValues(text: entry.1, size: 12.5)
-                    }
-                    .transition(.scale(scale: 0.8).combined(with: .opacity))
-                }
-            }
-            .padding(.horizontal, 9).frame(height: 22)
-            .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(ui.accent.opacity(0.12)))
-            .animation(.spring(response: 0.4, dampingFraction: 0.8), value: profiles.map(\.1))
-            Image(systemName: "wifi").font(.system(size: 11, weight: .medium)).foregroundStyle(ui.text2)
-            Text("10:41").font(.system(size: 12, weight: .medium)).foregroundStyle(ui.text2)
-        }
-        .padding(.horizontal, 14).frame(height: 32)
-        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(ui.glass)
-            .shadow(color: .black.opacity(0.06), radius: 12, y: 4))
-        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(ui.edge, lineWidth: 0.5))
-        .padding(.horizontal, -8)
-        .frame(height: 132)
-        .opacity(shown ? 1 : 0)
-        .scaleEffect(shown ? 1 : 0.97)
-        .onAppear { withAnimation(.spring(response: 0.5, dampingFraction: 0.85).delay(0.1)) { shown = true } }
-        .accessibilityElement(children: .combine)
-    }
-}
-
 // MARK: - Sheet parts
 
-/// A step: its picture across the top, then the words and controls centred in the room left.
-private struct StepLayout<Hero: View, Content: View>: View {
-    @ViewBuilder var hero: () -> Hero
+/// A step: the words and controls from the top, under the close button.
+private struct StepLayout<Content: View>: View {
     @ViewBuilder var content: () -> Content
 
     var body: some View {
         VStack(spacing: 0) {
-            hero().frame(maxWidth: .infinity).padding(.top, 18).rise(0)
-            Spacer(minLength: 6)
             content()
             Spacer(minLength: 8)
         }
+        .padding(.top, 52)
     }
 }
 
@@ -722,9 +535,9 @@ private struct Aurora: View {
 
     private var offsets: [CGSize] {
         switch step {
-        case .welcome: return [.zero, .zero, .zero]
-        case .accounts, .add: return [CGSize(width: 68, height: 15), CGSize(width: -30, height: -15), CGSize(width: -90, height: 8)]
-        case .groups: return [CGSize(width: 135, height: -8), CGSize(width: -112, height: 22), CGSize(width: 45, height: -22)]
+        case .accounts, .add: return [.zero, .zero, .zero]
+        case .groups: return [CGSize(width: 68, height: 15), CGSize(width: -30, height: -15), CGSize(width: -90, height: 8)]
+        case .display: return [CGSize(width: 135, height: -8), CGSize(width: -112, height: 22), CGSize(width: 45, height: -22)]
         }
     }
 
@@ -835,51 +648,7 @@ private struct OnbField<Content: View>: View {
     }
 }
 
-struct OnbBadge: View {
-    let text: String
-    @Environment(\.onbPalette) private var ui
-
-    var body: some View {
-        Text(text).font(.system(size: 12, weight: .semibold))
-            .padding(.horizontal, 9).frame(height: 22)
-            .foregroundStyle(ui.ok)
-            .background(Capsule().fill(ui.okBg))
-            .fixedSize()
-    }
-}
-
 /// The service as its own app draws it: the mark in white on its color, in a squircle.
-struct BrandTile: View {
-    let provider: Provider
-    var size: CGFloat = 30
-    var muted = false
-
-    var body: some View {
-        let tint = Color(nsColor: ProviderIcon.tint(provider))
-        RoundedRectangle(cornerRadius: size * 0.225, style: .continuous)
-            .fill(LinearGradient(colors: [tint.opacity(0.82), tint], startPoint: .top, endPoint: .bottom))
-            .overlay(RoundedRectangle(cornerRadius: size * 0.225, style: .continuous).strokeBorder(Color.black.opacity(0.06), lineWidth: 0.5))
-            .overlay(Image(nsImage: ProviderIcon.image(provider)).renderingMode(.template).resizable().scaledToFit()
-                .foregroundStyle(Color.white).padding(size * 0.22))
-            .frame(width: size, height: size)
-            .saturation(muted ? 0 : 1)
-            .opacity(muted ? 0.5 : 1)
-            .accessibilityHidden(true)
-    }
-}
-
-struct AppIconView: View {
-    var size: CGFloat
-
-    var body: some View {
-        Image(nsImage: NSApp.applicationIconImage ?? NSImage())
-            .resizable().interpolation(.high)
-            .frame(width: size, height: size)
-            .shadow(color: .black.opacity(0.12), radius: 8, y: 4)
-            .accessibilityHidden(true)
-    }
-}
-
 private struct OnbDots: View {
     let count: Int
     let index: Int
@@ -900,23 +669,6 @@ private struct OnbDots: View {
             }
         }
         .animation(.spring(response: 0.42, dampingFraction: 0.78), value: index)
-    }
-}
-
-/// "14% | 23%" drawn as the menu bar draws it: the values apart, a faint hairline between them.
-struct UsageValues: View {
-    let text: String
-    var size: CGFloat = 12
-
-    var body: some View {
-        HStack(spacing: 5) {
-            ForEach(Array(text.components(separatedBy: " | ").enumerated()), id: \.offset) { index, value in
-                if index > 0 {
-                    Capsule().frame(width: 1, height: size * 0.8).opacity(0.3)
-                }
-                Text(value).font(.system(size: size, weight: .semibold)).monospacedDigit()
-            }
-        }
     }
 }
 
@@ -942,7 +694,7 @@ private struct OnbLabel: View {
     var body: some View {
         HStack(spacing: 7) {
             Text(text)
-            if arrow { Image(systemName: "arrow.right").font(.system(size: 12, weight: .semibold)) }
+            if arrow { Image(systemName: "arrow.right").font(.system(size: 12, weight: .medium)) }
         }
     }
 }
@@ -955,7 +707,7 @@ struct OnbPrimaryButton: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.system(size: 13.5, weight: .semibold)).tracking(-0.1)
+            .font(.system(size: 13.5, weight: .medium)).tracking(-0.1)
             .foregroundStyle(Color.white)
             .padding(.horizontal, 17).frame(height: 36)
             .background(Capsule().fill(ui.accent)
@@ -1011,7 +763,7 @@ struct OnbChipButton: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         HoverLabel(pressed: configuration.isPressed) { hovering, ui in
             configuration.label
-                .font(.system(size: 12.5, weight: .semibold))
+                .font(.system(size: 12.5, weight: .medium))
                 .padding(.horizontal, 12).frame(height: 26)
                 .background(Capsule().fill(hovering || configuration.isPressed ? ui.pressed : ui.field))
                 .scaleEffect(configuration.isPressed ? 0.96 : 1)
@@ -1038,7 +790,7 @@ private struct HoverLabel<Content: View>: View {
 private struct SmallIconLabel: LabelStyle {
     func makeBody(configuration: Configuration) -> some View {
         HStack(spacing: 4) {
-            configuration.icon.font(.system(size: 10, weight: .semibold))
+            configuration.icon.font(.system(size: 10, weight: .medium))
             configuration.title
         }
     }
@@ -1129,39 +881,122 @@ private extension View {
 
 // MARK: - Groups
 
-/// Account chips in a group; each one can move to another group.
+/// Account chips in a group. Drag one onto another chip to place it there, onto another group, or move it from its menu.
 struct FlowChips: View {
     let items: [AccountSetup.Item]
     let groups: [AccountSetup.Group]
     let current: String
-    let move: (_ id: String, _ group: String) -> Void
+    let move: (_ id: String, _ group: String, _ before: String?) -> Void
+    @State private var target: String?
+    @Environment(\.onbPalette) private var ui
 
     var body: some View {
         if items.isEmpty {
-            Text("No accounts yet. Move one here from another group.").font(.system(size: 11)).foregroundStyle(.tertiary)
+            Text("No accounts yet. Drag one here.").font(.system(size: 12)).foregroundStyle(.tertiary)
         } else {
             WrapLayout(spacing: 12) {
                 ForEach(items) { item in
-                    Menu {
-                        Section("Move to") {
-                            ForEach(groups.filter { $0.id != current }) { group in
-                                Button(group.name) { move(item.id, group.id) }
-                            }
-                        }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(nsImage: ProviderIcon.panelImage(item.provider, size: 11)).renderingMode(.original)
-                            Text("\(item.providerName) · \(item.label)").font(.system(size: 12))
-                        }
-                    }
-                    .menuStyle(.borderlessButton)
-                    .menuIndicator(.hidden)
-                    .fixedSize()
-                    .opacity(0.8)
-                    .help("Move to another group")
+                    chip(item)
                 }
             }
         }
+    }
+
+    private func chip(_ item: AccountSetup.Item) -> some View {
+        HStack(spacing: 4) {
+            BrandMark(provider: item.provider, size: 12)
+            Text("\(item.providerName) · \(item.label)").font(.system(size: 12))
+        }
+        .opacity(0.8)
+        .fixedSize()
+        .contentShape(Rectangle())
+        .overlay(alignment: .leading) {
+            Capsule().fill(ui.accent).frame(width: 2, height: 14).offset(x: -7)
+                .opacity(target == item.id ? 1 : 0)
+        }
+        .dropDestination(for: String.self) { ids, _ in
+            ids.forEach { move($0, current, item.id) }
+            return !ids.isEmpty
+        } isTargeted: { inside in
+            if inside { target = item.id } else if target == item.id { target = nil }
+        }
+        .animation(.easeOut(duration: 0.12), value: target)
+        .onHover { inside in
+            if inside { NSCursor.openHand.push() } else { NSCursor.pop() }
+        }
+        .draggable(item.id) {
+            HStack(spacing: 4) {
+                BrandMark(provider: item.provider, size: 12)
+                Text("\(item.providerName) · \(item.label)").font(.system(size: 12))
+            }
+            .padding(.horizontal, 8).padding(.vertical, 4)
+            .background(Capsule().fill(.regularMaterial))
+        }
+        .contextMenu {
+            Section("Move to") {
+                ForEach(groups.filter { $0.id != current }) { group in
+                    Button(group.name) { move(item.id, group.id, nil) }
+                }
+            }
+        }
+        .help("Drag to reorder or move to another group")
+        .accessibilityElement(children: .combine)
+        .accessibilityActions {
+            ForEach(groups.filter { $0.id != current }) { group in
+                Button("Move to \(group.name)") { move(item.id, group.id, nil) }
+            }
+        }
+    }
+}
+
+/// Two or three short choices in the sheet's own segmented look.
+struct OnbSegments<Value: Hashable>: View {
+    let options: [(Value, String)]
+    @Binding var selection: Value
+    @Environment(\.onbPalette) private var ui
+
+    var body: some View {
+        HStack(spacing: 0) {
+            ForEach(options, id: \.0) { value, label in
+                let selected = selection == value
+                Button {
+                    withAnimation(.easeOut(duration: 0.18)) { selection = value }
+                } label: {
+                    Text(label).font(.system(size: 12.5, weight: .medium))
+                        .padding(.horizontal, 12).frame(height: 24)
+                        .foregroundStyle(selected ? ui.text : ui.text2)
+                        .background(RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(selected ? ui.control : .clear)
+                            .shadow(color: .black.opacity(selected ? 0.08 : 0), radius: 1, y: 0.5)
+                            .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(selected ? ui.edge : .clear, lineWidth: 0.5)))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+        }
+        .padding(2)
+        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(ui.field))
+    }
+}
+
+/// A group row that takes accounts dropped on it, and lights up while one hovers.
+private struct GroupDropRow<Content: View>: View {
+    var divider: Bool
+    var drop: (_ id: String) -> Void
+    @ViewBuilder var content: () -> Content
+    @State private var targeted = false
+    @Environment(\.onbPalette) private var ui
+
+    var body: some View {
+        OnbRow(divider: divider, minHeight: 56, inset: 14) { content() }
+            .background(RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(ui.accent.opacity(targeted ? 0.08 : 0)).padding(2))
+            .dropDestination(for: String.self) { ids, _ in
+                ids.forEach(drop)
+                return !ids.isEmpty
+            } isTargeted: { targeted = $0 }
+            .animation(.easeOut(duration: 0.12), value: targeted)
     }
 }
 
@@ -1201,7 +1036,7 @@ struct WrapLayout: Layout {
 final class OnboardingWindowController: NSWindowController, NSWindowDelegate {
     private var onClose: (() -> Void)?
 
-    convenience init(setup: AccountSetup, preview: [String: String], start: OnboardingView.Step = .welcome,
+    convenience init(setup: AccountSetup, start: OnboardingView.Step = .accounts,
                      finish: @escaping (_ applied: Bool) -> Void) {
         let window = NSWindow(contentRect: NSRect(origin: .zero, size: OnboardingView.size),
                               styleMask: [.titled, .closable, .fullSizeContentView], backing: .buffered, defer: false)
@@ -1216,12 +1051,16 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate {
         self.init(window: window)
         window.delegate = self
         var closing = false
-        let view = OnboardingView(setup: setup, preview: preview, finish: { [weak self] applied in
+        let view = OnboardingView(setup: setup, finish: { [weak self] applied in
             closing = true
             finish(applied)
             self?.close()
         }, step: start)
-        window.contentView = NSHostingView(rootView: view)
+        let host = NSHostingView(rootView: view)
+        host.sizingOptions = []
+        window.contentView = host
+        // The content runs under the hidden titlebar, so the frame is the sheet size.
+        window.setFrame(NSRect(origin: .zero, size: OnboardingView.size), display: false)
         window.center()
         onClose = { if !closing { finish(false) } }
     }

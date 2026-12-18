@@ -13,6 +13,7 @@ final class AccountSetup: ObservableObject {
         var groupID: String
         var signedIn: Bool?
         var plan: String?
+        var email: String?
 
         var folder: String { WorkspaceStore.tildePath(home) }
         var providerName: String { provider == .claude ? "Claude" : provider.title }
@@ -27,6 +28,8 @@ final class AccountSetup: ObservableObject {
     @Published var groups: [Group]
     @Published var menuBarGroup: String
     @Published var openAtLogin: Bool
+    /// Used or left, and the menu bar's 5-hour limit. Saved with the rest.
+    @Published var display = UsageDisplay.load()
     @Published var signingIn: [String: SignInSession] = [:]
     private let activityFallback: String?
     private let userHome: URL
@@ -76,12 +79,13 @@ final class AccountSetup: ObservableObject {
     func refreshStatus(plans: [String: String] = [:]) {
         let snapshot = items.map { ($0.id, $0.provider, $0.home) }
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let results = snapshot.map { ($0.0, SignInStatus.check($0.1, home: $0.2)) }
+            let results = snapshot.map { ($0.0, SignInStatus.check($0.1, home: $0.2), AccountEmail.read($0.1, home: $0.2)) }
             DispatchQueue.main.async {
                 guard let self else { return }
-                for (id, signedIn) in results {
+                for (id, signedIn, email) in results {
                     guard let index = self.binding(id) else { continue }
                     self.items[index].signedIn = signedIn
+                    self.items[index].email = signedIn == false ? nil : email
                     self.items[index].plan = plans["\(self.items[index].provider.rawValue):\(self.items[index].home)"]
                 }
             }
@@ -90,10 +94,20 @@ final class AccountSetup: ObservableObject {
 
     // MARK: - Editing
 
-    func move(_ id: String, to group: String) {
-        guard let index = binding(id) else { return }
-        items[index].groupID = group
-        items[index].enabled = true
+    /// Moves an account to the end of a group, or just before another account when `before` is given.
+    func move(_ id: String, to group: String, before target: String? = nil) {
+        guard id != target, let index = binding(id) else { return }
+        var item = items.remove(at: index)
+        let moved = item.groupID != group || !item.enabled
+        item.groupID = group
+        item.enabled = true
+        if let target, let at = binding(target) {
+            items.insert(item, at: at)
+        } else if moved, let last = items.lastIndex(where: { $0.enabled && $0.groupID == group }) {
+            items.insert(item, at: last + 1)
+        } else {
+            items.insert(item, at: index)
+        }
     }
 
     /// A detected folder stays as a suggestion; an added one is forgotten (its folder is kept).
@@ -144,14 +158,17 @@ final class AccountSetup: ObservableObject {
         let name = label.trimmingCharacters(in: .whitespaces).isEmpty ? "Account" : label.trimmingCharacters(in: .whitespaces)
         let group = groups.first { $0.name.caseInsensitiveCompare(name) == .orderedSame
             && !items(in: $0).contains { $0.provider == provider } }?.id ?? addGroup(name)
+        let email = signedIn == false ? nil : AccountEmail.read(provider, home: home)
         if let index = items.firstIndex(where: { $0.provider == provider && $0.home == home }) {
             items[index].label = name
             items[index].enabled = true
             items[index].groupID = group
             items[index].signedIn = signedIn
+            items[index].email = email
             return items[index].id
         }
-        let item = Item(provider: provider, home: home, label: name, enabled: true, groupID: group, signedIn: signedIn)
+        var item = Item(provider: provider, home: home, label: name, enabled: true, groupID: group, signedIn: signedIn)
+        item.email = email
         items.append(item)
         return item.id
     }
@@ -164,6 +181,7 @@ final class AccountSetup: ObservableObject {
         session.onSignedIn = { [weak self] in
             guard let self, let index = self.binding(id) else { return }
             self.items[index].signedIn = true
+            self.items[index].email = AccountEmail.read(self.items[index].provider, home: self.items[index].home)
             self.signingIn[id] = nil
         }
         signingIn[id] = session
@@ -197,6 +215,7 @@ final class AccountSetup: ObservableObject {
     func apply(defaults: UserDefaults = .standard) throws {
         try WorkspaceStore.save(makeConfig(), home: userHome)
         defaults.set(savedMenuBarGroup, forKey: WorkspaceStore.selectionKey)
+        display.save(defaults)
         let enabled = SMAppService.mainApp.status == .enabled
         if openAtLogin != enabled {
             if openAtLogin { try? SMAppService.mainApp.register() } else { try? SMAppService.mainApp.unregister() }

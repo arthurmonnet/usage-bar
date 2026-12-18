@@ -253,6 +253,26 @@ import Foundation
         require(missing.window(.day).total(accountID: personalID).tokens == 320,
                 "Retain attributed consumption after an archived transcript disappears")
         try setupTests()
+        // Account emails come from the providers' own files.
+        let emailRoot = FileManager.default.temporaryDirectory.appendingPathComponent("usage-bar-email-\(UUID().uuidString)")
+        try fm.createDirectory(at: emailRoot.appendingPathComponent(".claude"), withIntermediateDirectories: true)
+        try fm.createDirectory(at: emailRoot.appendingPathComponent(".claude-side"), withIntermediateDirectories: true)
+        try fm.createDirectory(at: emailRoot.appendingPathComponent(".codex"), withIntermediateDirectories: true)
+        try #"{"oauthAccount":{"emailAddress":"main@example.com"}}"#.write(to: emailRoot.appendingPathComponent(".claude.json"), atomically: true, encoding: .utf8)
+        try #"{"oauthAccount":{"emailAddress":"side@example.com"}}"#.write(to: emailRoot.appendingPathComponent(".claude-side/.claude.json"), atomically: true, encoding: .utf8)
+        let claims = Data(#"{"email":"codex@example.com"}"#.utf8).base64EncodedString()
+            .replacingOccurrences(of: "=", with: "").replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")
+        try #"{"tokens":{"id_token":"e30.\#(claims).sig"}}"#.write(to: emailRoot.appendingPathComponent(".codex/auth.json"), atomically: true, encoding: .utf8)
+        require(AccountEmail.read(.claude, home: emailRoot.appendingPathComponent(".claude").path, userHome: emailRoot) == "main@example.com",
+                "The default Claude profile keeps its email next to the folder")
+        require(AccountEmail.read(.claude, home: emailRoot.appendingPathComponent(".claude-side").path, userHome: emailRoot) == "side@example.com",
+                "Other Claude profiles keep their email inside the folder")
+        require(AccountEmail.read(.codex, home: emailRoot.appendingPathComponent(".codex").path, userHome: emailRoot) == "codex@example.com",
+                "Codex emails come from the login's identity token")
+        require(AccountEmail.read(.codex, home: emailRoot.appendingPathComponent(".missing").path, userHome: emailRoot) == nil,
+                "A folder without a login has no email")
+        try? fm.removeItem(at: emailRoot)
+
         print("Workspace tests passed")
     }
 

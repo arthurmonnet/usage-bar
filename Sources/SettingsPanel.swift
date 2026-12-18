@@ -6,9 +6,10 @@ struct SettingsPanel: View {
     @ObservedObject var setup: AccountSetup
     var done: (_ save: Bool) -> Void
     var checkForUpdates: () -> Void = {}
-    var setUpAgain: () -> Void = {}
+    var setUpAgain: (_ fresh: Bool) -> Void = { _ in }
     var layoutChanged: () -> Void = {}
     @State private var adding = false
+    @State private var hovered: AnyHashable?
     @State private var switching: [Provider: Bool] = Dictionary(uniqueKeysWithValues:
         TerminalAccounts.switchable.map { ($0, TerminalAccounts.isEnabled($0)) })
     @State private var active: [Provider: String] = Dictionary(uniqueKeysWithValues:
@@ -17,7 +18,7 @@ struct SettingsPanel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
-                Text("Settings").font(.system(size: 15, weight: .semibold))
+                Text("Settings").font(.system(size: 15, weight: .medium))
                 Spacer()
                 Button("Cancel") { done(false) }
                     .buttonStyle(.plain).foregroundStyle(.secondary).font(.system(size: 12))
@@ -37,6 +38,7 @@ struct SettingsPanel: View {
                 }
                 .padding(.bottom, 2)
             }
+            .scrollIndicators(.never)
             .frame(maxHeight: 680)
             .fixedSize(horizontal: false, vertical: true)
         }
@@ -52,35 +54,26 @@ struct SettingsPanel: View {
     // MARK: - Groups
 
     private func groupSection(_ group: AccountSetup.Group) -> some View {
-        let selected = setup.menuBarGroup == group.id
         let accounts = setup.items(in: group)
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 if let index = setup.groups.firstIndex(where: { $0.id == group.id }) {
-                    InlineNameField(placeholder: "Group name", text: $setup.groups[index].name, size: 12.5, weight: .semibold)
+                    InlineNameField(placeholder: "Group name", text: $setup.groups[index].name, size: 12.5, weight: .medium)
                 }
                 Spacer()
-                Button { setup.menuBarGroup = group.id } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "menubar.rectangle").font(.system(size: 11))
-                        if selected { Text("Menu bar").font(.system(size: 10.5)) }
-                    }
-                    .foregroundStyle(selected ? Color.accentColor : Color.secondary.opacity(0.6))
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .help(selected ? "Shown in the menu bar" : "Show this group in the menu bar")
-                .accessibilityLabel(selected ? "\(group.name), shown in the menu bar" : "Show \(group.name) in the menu bar")
                 Menu {
-                    Button("Show in menu bar") { setup.menuBarGroup = group.id }.disabled(selected)
                     Button("Delete group", role: .destructive) { setup.deleteGroup(group.id) }
                         .disabled(setup.groups.count < 2)
                 } label: {
-                    Image(systemName: "ellipsis").font(.system(size: 11)).foregroundStyle(.secondary)
+                    Image(systemName: "ellipsis").font(.system(size: 11)).foregroundStyle(.secondary).frame(width: 16, height: 16)
                 }
                 .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                .opacity(hovered == AnyHashable(group.id) ? 1 : 0)
                 .accessibilityLabel("\(group.name) options")
             }
+            .padding(.trailing, 10)
+            .contentShape(Rectangle())
+            .onHover { hovered = $0 ? AnyHashable(group.id) : (hovered == AnyHashable(group.id) ? nil : hovered) }
             VStack(spacing: 0) {
                 if accounts.isEmpty {
                     Text("Empty. Move an account here, or it is removed when you save.")
@@ -108,14 +101,14 @@ struct SettingsPanel: View {
                     InlineNameField(placeholder: "Label", text: $setup.items[index].label, size: 12.5)
                 }
                 HStack(spacing: 5) {
-                    Text(item.providerName + (item.plan.map { " · \($0)" } ?? ""))
+                    Text(item.providerName + ((item.email ?? item.plan).map { " · \($0)" } ?? ""))
                         .font(.system(size: 10.5)).foregroundStyle(.secondary).lineLimit(1)
-                        .layoutPriority(1)
+                        .truncationMode(.middle).layoutPriority(1)
                     if session == nil, item.signedIn == false {
                         Text("· Signed out").font(.system(size: 10.5)).foregroundStyle(.orange).fixedSize()
                     }
                 }
-                .help(item.folder)
+                .help([item.email, item.plan, item.folder].compactMap { $0 }.joined(separator: " · "))
             }
             Spacer(minLength: 6)
             if let session {
@@ -143,9 +136,12 @@ struct SettingsPanel: View {
                 Image(systemName: "ellipsis").font(.system(size: 11)).foregroundStyle(.secondary).frame(width: 16, height: 16)
             }
             .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+            .opacity(hovered == AnyHashable(item.id) ? 1 : 0)
             .accessibilityLabel("\(item.label) options")
         }
         .padding(.horizontal, 10).padding(.vertical, 8)
+        .contentShape(Rectangle())
+        .onHover { hovered = $0 ? AnyHashable(item.id) : (hovered == AnyHashable(item.id) ? nil : hovered) }
     }
 
     @ViewBuilder
@@ -205,18 +201,6 @@ struct SettingsPanel: View {
                     if index > 0 { Divider() }
                     switchRow(provider)
                 }
-                Divider()
-                HStack(alignment: .top) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Antigravity").font(.system(size: 12.5))
-                        Text("Antigravity keeps one Google account per Mac, so there's nothing to switch.")
-                            .font(.system(size: 10.5)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    }
-                    Spacer()
-                    Toggle("", isOn: .constant(false)).toggleStyle(.switch).controlSize(.mini).labelsHidden().disabled(true)
-                }
-                .padding(.horizontal, 10).padding(.vertical, 8)
-                .opacity(0.6)
             }
             .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.primary.opacity(0.03)))
             .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color.primary.opacity(0.09), lineWidth: 0.5))
@@ -284,10 +268,28 @@ struct SettingsPanel: View {
     private var general: some View {
         VStack(alignment: .leading, spacing: 8) {
             sectionTitle("General")
+            HStack {
+                Text("Show usage as").font(.system(size: 12))
+                Spacer()
+                Picker("Show usage as", selection: $setup.display.showsRemaining) {
+                    Text("Used").tag(false)
+                    Text("Left").tag(true)
+                }
+                .pickerStyle(.segmented).labelsHidden().controlSize(.small).fixedSize()
+            }
+            Toggle("Show the 5-hour limit in the menu bar", isOn: $setup.display.showsSession)
+                .toggleStyle(.checkbox).font(.system(size: 12))
+            Toggle("Show the 5-hour limit in this panel", isOn: $setup.display.panelShowsSession)
+                .toggleStyle(.checkbox).font(.system(size: 12))
+            Toggle("Show other limits in this panel", isOn: $setup.display.panelShowsOtherLimits)
+                .toggleStyle(.checkbox).font(.system(size: 12))
+            Toggle("Show activity stats", isOn: $setup.display.panelShowsActivity)
+                .toggleStyle(.checkbox).font(.system(size: 12))
             Toggle("Open at login", isOn: $setup.openAtLogin).toggleStyle(.checkbox).font(.system(size: 12))
             HStack(spacing: 16) {
                 Button("Check for updates…", action: checkForUpdates)
-                Button("Set up again…", action: setUpAgain)
+                // Option-click starts over as on first launch; handy for testing the onboarding.
+                Button("Set up again…") { setUpAgain(NSEvent.modifierFlags.contains(.option)) }
             }
             .buttonStyle(.link).font(.system(size: 12))
         }

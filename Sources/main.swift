@@ -42,9 +42,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSPopo
         panelModel.settings = { [weak self] in self?.openSettings() }
         panelModel.finishSettings = { [weak self] in self?.finishSettings(save: $0) }
         panelModel.checkForUpdates = { Updater.shared.checkForUpdates() }
-        panelModel.setUpAgain = { [weak self] in self?.showOnboarding(start: .accounts) }
+        panelModel.setUpAgain = { [weak self] in self?.showOnboarding(fresh: $0) }
         panelModel.signIn = { [weak self] in self?.signIn($0) }
         panelModel.quit = { NSApp.terminate(nil) }
+        panelModel.selectMenuWorkspace = { [weak self] in self?.setMenuWorkspace($0) }
         panelModel.layoutChanged = { [weak self] in self?.schedulePanelResize() }
         menu.delegate = self
         if let button = statusItem.button {
@@ -138,6 +139,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSPopo
     }
 
     func refreshActivity(force: Bool = false) {
+        // Hidden stats cost nothing: no scan, and the index is let go until they come back.
+        guard UsageDisplay.load(defaults).panelShowsActivity else {
+            if panelModel.activity != nil || activityRefreshedAt != nil {
+                panelModel.activity = nil
+                activityRefreshedAt = nil
+                activityQueue.async { [weak self] in self?.activityIndex = nil }
+            }
+            return
+        }
         guard !panelModel.activityReading else { return }
         if !force, let date = activityRefreshedAt, Date().timeIntervalSince(date) < 60 { return }
         panelModel.activityReading = true
@@ -218,24 +228,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSPopo
         guard WorkspaceStore.load() == nil, !defaults.bool(forKey: Self.onboardingKey),
               ProcessInfo.processInfo.environment["DEBUG_SHOOT"] != "1",
               !CommandLine.arguments.contains("--capture-live") else { return }
-        showOnboarding(start: .welcome)
+        showOnboarding(fresh: true)
     }
 
-    func showOnboarding(start: OnboardingView.Step) {
+    /// Fresh: from what's on this Mac; otherwise from the saved layout.
+    func showOnboarding(fresh: Bool) {
         popover.performClose(nil)
         if let onboarding { onboarding.show(); return }
         defaults.set(true, forKey: Self.onboardingKey)
-        let setup = AccountSetup(config: start == .welcome ? nil : WorkspaceStore.load(),
+        let setup = AccountSetup(config: fresh ? nil : WorkspaceStore.load(),
                                  detected: WorkspaceStore.detect(),
                                  menuBarGroup: WorkspaceStore.selected(defaults, in: workspaces))
-        var preview: [String: String] = [:]
-        for profile in workspaces.flatMap(\.profiles) {
-            guard let home = profile.homePath, let usage = usage[profile.id]?.usage else { continue }
-            let windows = UsagePresentation.windows(usage, provider: profile.provider)
-            preview["\(profile.provider.rawValue):\(home)"] = windows
-                .map { String(format: "%.0f%%", $0.usedPercent) }.joined(separator: " | ")
-        }
-        let controller = OnboardingWindowController(setup: setup, preview: preview, start: start) { [weak self] applied in
+        let controller = OnboardingWindowController(setup: setup) { [weak self] applied in
             guard let self else { return }
             if applied {
                 do { try setup.apply(defaults: self.defaults) } catch {
@@ -309,31 +313,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSPopo
         }
         button.title = ""
         button.imagePosition = .imageOnly
-        button.image = Render.statusSummary(entries)
-        button.setAccessibilityLabel("Claude and Codex usage" + (antigravity == nil ? "" : ", and Antigravity Gemini weekly usage"))
+        button.image = Render.statusSummary(entries, display: UsageDisplay.load(defaults))
+        button.setAccessibilityLabel("Claude and Codex usage" + (antigravity == nil ? "" : ", and Antigravity Gemini usage"))
         var tooltipProfiles = profiles.filter { $0.provider == .claude || $0.provider == .codex }
         if let antigravity { tooltipProfiles.append(antigravity) }
+        let display = UsageDisplay.load(defaults)
         button.toolTip = tooltipProfiles.map { profile in
             let state = usage[profile.id]
-            let value = UsagePresentation.statusWindow(state?.usage, provider: profile.provider)
-                .map { String(format: "%.0f%% used", $0.usedPercent) } ?? "Unavailable"
+            let name = profile.provider == .claude ? "Claude" : profile.provider.title
             let cached = state?.isStale == true ? " (cached)" : ""
-            if profile.provider == .antigravity {
-                return "Antigravity · \(profile.name) · Gemini week: \(value)\(cached)"
+            let session = UsagePresentation.sessionWindow(state?.usage, provider: profile.provider)
+            let weekly = UsagePresentation.weeklyWindow(state?.usage, provider: profile.provider)
+            var parts = ["\(name) · \(profile.name)"]
+            if let session {
+                parts.append("5h: \(display.text(session)) \(display.word)")
+                parts.append(UsagePresentation.reset(session))
             }
-            let weekly = state?.usage?.windows.first { $0.durationMinutes == 10_080 }
-                .map { String(format: "%.0f%% used", $0.usedPercent) } ?? "Unavailable"
-            let reset = state?.usage?.windows.first { $0.durationMinutes == 300 }
-                .map { UsagePresentation.reset($0) } ?? "Reset time unavailable"
-            if UsagePresentation.hasNoSessionLimit(state?.usage, provider: profile.provider) {
-                return "Claude · \(profile.name) · week: \(weekly)\(cached)"
-            }
-            return (profile.provider == .claude ? "Claude · 5h: \(value) · \(reset) · week: \(weekly)" : "Codex · week: \(value)")
-                + cached
+            if let weekly { parts.append("week: \(display.text(weekly)) \(display.word)") }
+            if session == nil, weekly == nil { parts.append("Unavailable") }
+            return parts.joined(separator: " · ") + cached
         }.joined(separator: "\n")
         button.setAccessibilityValue(button.toolTip)
         panelModel.workspaces = workspaces
         panelModel.menuWorkspaceID = WorkspaceStore.selected(defaults, in: workspaces)
+        let current = UsageDisplay.load(defaults)
+        let activityToggled = current.panelShowsActivity != panelModel.display.panelShowsActivity
+        panelModel.display = current
+        if activityToggled { refreshActivity(force: true) }
         panelModel.entries = workspaces.flatMap(\.profiles).map { PanelEntry(profile: $0, state: usage[$0.id]) }
         panelModel.refreshing = refreshing
         panelModel.lastRefresh = lastRefresh
@@ -596,8 +602,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSPopo
     }
 
     @objc private func selectMenuWorkspace(_ sender: NSMenuItem) {
-        guard let id = sender.representedObject as? String,
-              workspaces.contains(where: { $0.id == id }) else { return }
+        guard let id = sender.representedObject as? String else { return }
+        setMenuWorkspace(id)
+    }
+
+    func setMenuWorkspace(_ id: String) {
+        guard workspaces.contains(where: { $0.id == id }) else { return }
         defaults.set(id, forKey: WorkspaceStore.selectionKey)
         updateStatusButton()
         rebuildMenu()
